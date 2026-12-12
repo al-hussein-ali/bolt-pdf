@@ -39,7 +39,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -181,6 +185,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val inFlightBaseRenders = ConcurrentHashMap<String, Deferred<Bitmap?>>()
     private val activeVisibleRenders = AtomicInteger(0)
+    private val pdfRenderMutex = Mutex()
     private var prefetchJob: Job? = null
     private val engine: PdfEngine by lazy {
         BoltEngineHolder.getOrCreate(appContext)
@@ -1447,49 +1452,54 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         // Fast path: synchronous LRU cache hit (0 ms, no mutex contention)
         pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
 
-        // Deduplicate concurrent requests for the same page (e.g. UI + prefetch)
-        val existing = inFlightBaseRenders[key]
-        if (existing != null && existing.isActive) {
-            return existing.await()?.takeIf { !it.isRecycled }
+        if (!isPrefetch) {
+            activeVisibleRenders.incrementAndGet()
         }
+        try {
+            return withContext(Dispatchers.Default) {
+                currentCoroutineContext().ensureActive()
+                if (isPrefetch) {
+                    // Yield briefly while any visible page is queued or rendering
+                    while (activeVisibleRenders.get() > 0) {
+                        currentCoroutineContext().ensureActive()
+                        delay(20L)
+                    }
+                }
+                pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
 
-        val deferred = viewModelScope.async(Dispatchers.Default) {
-            if (isPrefetch) {
-                // Yield briefly if a visible page is currently waiting/rendering so it gets priority
-                while (activeVisibleRenders.get() > 0) {
-                    delay(25L)
+                // Cancelable Kotlin mutex: any page that scrolls away while queued
+                // aborts immediately BEFORE entering native PDFium / Rust's blocking mutex.
+                pdfRenderMutex.withLock {
+                    currentCoroutineContext().ensureActive()
+                    if (isPrefetch && activeVisibleRenders.get() > 0) {
+                        return@withContext null
+                    }
+                    pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
+                    if (BoltEngineHolder.activeReadingFileHash != docHash) {
+                        return@withContext null
+                    }
+                    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val ok = NativeZeroCopy.renderPageDirect(
+                        enginePtr = engine.rawEnginePtr(),
+                        pageIndex = pageIndex,
+                        bitmap = bitmap,
+                        manualRotationOrdinal = rotation.ordinal,
+                        darkMode = darkMode
+                    )
+                    if (ok && BoltEngineHolder.activeReadingFileHash == docHash) {
+                        pageBitmapCache.put(key, bitmap)
+                        bitmap
+                    } else {
+                        bitmap.recycle()
+                        null
+                    }
                 }
-                pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@async it }
-            } else {
-                activeVisibleRenders.incrementAndGet()
             }
-            try {
-                // Double-check cache after acquiring priority
-                pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@async it }
-                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                val ok = NativeZeroCopy.renderPageDirect(
-                    enginePtr = engine.rawEnginePtr(),
-                    pageIndex = pageIndex,
-                    bitmap = bitmap,
-                    manualRotationOrdinal = rotation.ordinal,
-                    darkMode = darkMode
-                )
-                if (ok && BoltEngineHolder.activeReadingFileHash == docHash) {
-                    pageBitmapCache.put(key, bitmap)
-                    bitmap
-                } else {
-                    bitmap.recycle()
-                    null
-                }
-            } finally {
-                if (!isPrefetch) {
-                    activeVisibleRenders.decrementAndGet()
-                }
-                inFlightBaseRenders.remove(key)
+        } finally {
+            if (!isPrefetch) {
+                activeVisibleRenders.decrementAndGet()
             }
         }
-        inFlightBaseRenders[key] = deferred
-        return deferred.await()?.takeIf { !it.isRecycled }
     }
 
     fun prefetchAdjacentPages(
@@ -1535,23 +1545,27 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
     ): Bitmap? = withContext(Dispatchers.Default) {
         val safeW = tileWidthPx.coerceIn(1, MAX_TILE_EDGE_PX)
         val safeH = tileHeightPx.coerceIn(1, MAX_TILE_EDGE_PX)
-        val bitmap = acquireBitmap(safeW, safeH)
-        val ok = NativeZeroCopy.renderZoomTileDirect(
-            enginePtr = engine.rawEnginePtr(),
-            pageIndex = pageIndex,
-            fullScaledWidthPx = fullScaledWidthPx,
-            fullScaledHeightPx = fullScaledHeightPx,
-            visibleXPx = visibleXPx,
-            visibleYPx = visibleYPx,
-            bitmap = bitmap,
-            manualRotationOrdinal = rotation.ordinal,
-            darkMode = darkMode
-        )
-        if (ok) {
-            bitmap
-        } else {
-            releaseBitmapToPool(bitmap)
-            null
+        currentCoroutineContext().ensureActive()
+        pdfRenderMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+            val ok = NativeZeroCopy.renderZoomTileDirect(
+                enginePtr = engine.rawEnginePtr(),
+                pageIndex = pageIndex,
+                fullScaledWidthPx = fullScaledWidthPx,
+                fullScaledHeightPx = fullScaledHeightPx,
+                visibleXPx = visibleXPx,
+                visibleYPx = visibleYPx,
+                bitmap = bitmap,
+                manualRotationOrdinal = rotation.ordinal,
+                darkMode = darkMode
+            )
+            if (ok) {
+                bitmap
+            } else {
+                bitmap.recycle()
+                null
+            }
         }
     }
 

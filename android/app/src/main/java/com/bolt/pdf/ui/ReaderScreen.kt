@@ -368,6 +368,7 @@ fun ReaderScreen(
     var dragAnchorRange by remember(progress.fileHash) { mutableStateOf<Pair<Int, Int>?>(null) }
     var isDraggingSelectionHandle by remember(progress.fileHash) { mutableStateOf(false) }
     var isDraggingNewSelection by remember(progress.fileHash) { mutableStateOf(false) }
+    var isFastScrolling by remember(progress.fileHash) { mutableStateOf(false) }
 
     val blockScrollForNewDragSelection = (isSelectionMode && activeSelection == null) || isDraggingNewSelection
     val latestDraggingHandle by rememberUpdatedState(isDraggingSelectionHandle)
@@ -643,8 +644,9 @@ fun ReaderScreen(
                     }
             }
 
-            // Prefetch adjacent pages into Rust TileCache for instant next/prev page turns
-            LaunchedEffect(progress.lastPageIndex, pageWidthPx, progress.manualRotation, state.dimensions) {
+            // Prefetch adjacent pages into LRU cache when idle (skip while scrubbing scrollbar)
+            LaunchedEffect(progress.lastPageIndex, pageWidthPx, progress.manualRotation, state.dimensions, isFastScrolling) {
+                if (isFastScrolling) return@LaunchedEffect
                 kotlinx.coroutines.delay(150)
                 viewModel.prefetchAdjacentPages(
                     currentPage = progress.lastPageIndex.toInt(),
@@ -870,6 +872,7 @@ fun ReaderScreen(
                                 selectionRects = if (activeSelection?.pageIndex == index) activeSelection?.rects.orEmpty() else emptyList(),
                                 selectionHandles = if (activeSelection?.pageIndex == index) activeSelection?.handles else null,
                                 isDirectDragSelection = blockScrollForNewDragSelection,
+                                isFastScrolling = isFastScrolling,
                                 zoomScale = zoomScale,
                                 zoomTile = activeZoomTiles[index],
                                 viewModel = viewModel,
@@ -926,6 +929,9 @@ fun ReaderScreen(
                                     lazyListState.scrollToItem(targetPage.coerceIn(0, totalPages - 1), 0)
                                 }
                             },
+                            onDragStateChanged = { dragging ->
+                                isFastScrolling = dragging
+                            },
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .padding(top = if (isBarsVisible) 72.dp else 16.dp, bottom = 16.dp)
@@ -976,6 +982,7 @@ fun ReaderScreen(
                                 selectionRects = if (activeSelection?.pageIndex == index) activeSelection?.rects.orEmpty() else emptyList(),
                                 selectionHandles = if (activeSelection?.pageIndex == index) activeSelection?.handles else null,
                                 isDirectDragSelection = blockScrollForNewDragSelection,
+                                isFastScrolling = isFastScrolling,
                                 zoomScale = zoomScale,
                                 zoomTile = activeZoomTiles[index],
                                 viewModel = viewModel,
@@ -1619,6 +1626,7 @@ private fun PdfPageItem(
     selectionRects: List<NormalizedRect>,
     selectionHandles: SelectionHandleBounds?,
     isDirectDragSelection: Boolean,
+    isFastScrolling: Boolean = false,
     zoomScale: Float,
     zoomTile: ZoomTileOverlay?,
     viewModel: PdfViewModel,
@@ -1648,8 +1656,10 @@ private fun PdfPageItem(
 
     // Cancel pending render immediately when item leaves viewport, while keeping
     // completed bitmaps in the adaptive LRU cache so scrolling back is instant.
-    DisposableEffect(pageIndex, pageWidthPx, pageHeightPx, renderGeneration, rotation) {
-        val job = if (baseBitmap == null) {
+    // While scrubbing the scrollbar, show cached pages immediately and defer new
+    // PDFium renders until the user releases on the destination page.
+    DisposableEffect(pageIndex, pageWidthPx, pageHeightPx, renderGeneration, rotation, isFastScrolling) {
+        val job = if (baseBitmap == null && !isFastScrolling) {
             scope.launch {
                 val bmp = viewModel.renderBasePageBitmap(
                     pageIndex = pageIndex,
