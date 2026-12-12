@@ -123,11 +123,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -180,6 +183,8 @@ private val NIGHT_MODE_COLOR_MATRIX = ColorMatrix(
     )
 )
 
+private const val MAX_ZOOM_SCALE = 10.0f
+
 private val HIGHLIGHT_COLOR_OPTIONS = listOf(
     0x66FFEB3BL, // Yellow
     0x664CAF50L, // Green
@@ -201,6 +206,8 @@ internal data class SelectionHandleBounds(
     val endX: Float,
     val endTop: Float,
     val endBottom: Float,
+    val startOnLeftEdge: Boolean = true,
+    val endOnLeftEdge: Boolean = false,
 )
 
 private data class ZoomTileOverlay(
@@ -342,7 +349,7 @@ fun ReaderScreen(
     }
 
     var zoomScale by remember(progress.fileHash) {
-        mutableFloatStateOf(progress.zoomScale.coerceIn(1f, 5f))
+        mutableFloatStateOf(progress.zoomScale.coerceIn(1f, MAX_ZOOM_SCALE))
     }
     var panOffsetX by remember(progress.fileHash) { mutableFloatStateOf(0f) }
     var panOffsetY by remember(progress.fileHash) { mutableFloatStateOf(0f) }
@@ -680,7 +687,7 @@ fun ReaderScreen(
 
                                     if (zoomChange != 1f || (panChange != Offset.Zero && (isPinching || zoomScale > 1.02f))) {
                                         val oldScale = zoomScale
-                                        val newScale = (oldScale * zoomChange).coerceIn(1.0f, 5.0f)
+                                        val newScale = (oldScale * zoomChange).coerceIn(1.0f, MAX_ZOOM_SCALE)
                                         val scaleRatio = newScale / oldScale
 
                                         val maxPanX = (viewportWidthPx * (newScale - 1f)).coerceAtLeast(0f)
@@ -1624,30 +1631,43 @@ private fun PdfPageItem(
     onHandleDragStateChanged: (Boolean) -> Unit,
     onNewDragSelectionStateChanged: (Boolean) -> Unit,
 ) {
+    val cachedInitial = remember(pageIndex, pageWidthPx, pageHeightPx, renderGeneration, rotation) {
+        viewModel.getCachedBasePageBitmap(
+            pageIndex = pageIndex,
+            targetWidthPx = pageWidthPx,
+            targetHeightPx = pageHeightPx,
+            rotation = rotation
+        )
+    }
     var baseBitmap by remember(pageIndex, pageWidthPx, pageHeightPx, renderGeneration, rotation) {
-        mutableStateOf<Bitmap?>(null)
+        mutableStateOf(cachedInitial)
     }
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val latestSelectionHandles by rememberUpdatedState(selectionHandles)
 
-    // Cancel pending render immediately when item leaves viewport (OOM safeguard)
+    // Cancel pending render immediately when item leaves viewport, while keeping
+    // completed bitmaps in the adaptive LRU cache so scrolling back is instant.
     DisposableEffect(pageIndex, pageWidthPx, pageHeightPx, renderGeneration, rotation) {
-        val job = scope.launch {
-            val bmp = viewModel.renderBasePageBitmap(
-                pageIndex = pageIndex,
-                targetWidthPx = pageWidthPx,
-                targetHeightPx = pageHeightPx,
-                rotation = rotation,
-                darkMode = false
-            )
-            baseBitmap = bmp
+        val job = if (baseBitmap == null) {
+            scope.launch {
+                val bmp = viewModel.renderBasePageBitmap(
+                    pageIndex = pageIndex,
+                    targetWidthPx = pageWidthPx,
+                    targetHeightPx = pageHeightPx,
+                    rotation = rotation,
+                    darkMode = false,
+                    isPrefetch = false
+                )
+                if (bmp != null) {
+                    baseBitmap = bmp
+                }
+            }
+        } else {
+            null
         }
         onDispose {
-            job.cancel()
-            val old = baseBitmap
-            baseBitmap = null
-            viewModel.releaseBitmapToPool(old)
+            job?.cancel()
         }
     }
 
@@ -1785,19 +1805,22 @@ private fun PdfPageItem(
                 }
 
                 if (selectionRects.isNotEmpty()) {
-                    val handleColor = Color(0xFF1976D2)
+                    val handleColor = Color(0xFF2979FF)
+                    val selectionTint = Color(0x4538A5FF)
                     val invScale = 1f / zoomScale.coerceAtLeast(1f)
-                    val handleRadius = 4.5.dp.toPx() * invScale
-                    val barWidth = 1.75.dp.toPx() * invScale
+                    val dropSize = 18.dp.toPx() * invScale
+                    val dropRadius = dropSize * 0.5f
+                    val cornerRadiusPx = 2.dp.toPx() * invScale
 
                     for (rect in selectionRects) {
-                        drawRect(
-                            color = Color(0x552196F3),
+                        drawRoundRect(
+                            color = selectionTint,
                             topLeft = Offset(rect.left * size.width, rect.top * size.height),
                             size = Size(
                                 (rect.right - rect.left).coerceAtLeast(0f) * size.width,
                                 (rect.bottom - rect.top).coerceAtLeast(0f) * size.height
-                            )
+                            ),
+                            cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx)
                         )
                     }
 
@@ -1807,39 +1830,52 @@ private fun PdfPageItem(
                         startBottom = selectionRects.first().bottom,
                         endX = selectionRects.last().right,
                         endTop = selectionRects.last().top,
-                        endBottom = selectionRects.last().bottom
+                        endBottom = selectionRects.last().bottom,
+                        startOnLeftEdge = true,
+                        endOnLeftEdge = false
                     )
 
-                    // Start cursor handle
-                    val sx = handles.startX * size.width
-                    val syTop = handles.startTop * size.height
-                    val syBot = handles.startBottom * size.height
-                    drawLine(
-                        color = handleColor,
-                        start = Offset(sx, syTop),
-                        end = Offset(sx, syBot),
-                        strokeWidth = barWidth
-                    )
-                    drawCircle(
-                        color = handleColor,
-                        radius = handleRadius,
-                        center = Offset(sx, syTop - handleRadius)
-                    )
+                    fun drawTeardropHandle(tipX: Float, tipY: Float, onLeftEdge: Boolean) {
+                        val r = CornerRadius(dropRadius, dropRadius)
+                        val roundRect = if (onLeftEdge) {
+                            // Hangs down-left with sharp tip at top-right (tipX, tipY)
+                            RoundRect(
+                                left = tipX - dropSize,
+                                top = tipY,
+                                right = tipX,
+                                bottom = tipY + dropSize,
+                                topLeftCornerRadius = r,
+                                topRightCornerRadius = CornerRadius.Zero,
+                                bottomRightCornerRadius = r,
+                                bottomLeftCornerRadius = r
+                            )
+                        } else {
+                            // Hangs down-right with sharp tip at top-left (tipX, tipY)
+                            RoundRect(
+                                left = tipX,
+                                top = tipY,
+                                right = tipX + dropSize,
+                                bottom = tipY + dropSize,
+                                topLeftCornerRadius = CornerRadius.Zero,
+                                topRightCornerRadius = r,
+                                bottomRightCornerRadius = r,
+                                bottomLeftCornerRadius = r
+                            )
+                        }
+                        val path = Path().apply { addRoundRect(roundRect) }
+                        drawPath(path = path, color = handleColor)
+                    }
 
-                    // End cursor handle
-                    val ex = handles.endX * size.width
-                    val eyTop = handles.endTop * size.height
-                    val eyBot = handles.endBottom * size.height
-                    drawLine(
-                        color = handleColor,
-                        start = Offset(ex, eyTop),
-                        end = Offset(ex, eyBot),
-                        strokeWidth = barWidth
+                    // Start & End teardrop handles anchored cleanly to selection baseline corners
+                    drawTeardropHandle(
+                        tipX = handles.startX * size.width,
+                        tipY = handles.startBottom * size.height,
+                        onLeftEdge = handles.startOnLeftEdge
                     )
-                    drawCircle(
-                        color = handleColor,
-                        radius = handleRadius,
-                        center = Offset(ex, eyBot + handleRadius)
+                    drawTeardropHandle(
+                        tipX = handles.endX * size.width,
+                        tipY = handles.endBottom * size.height,
+                        onLeftEdge = handles.endOnLeftEdge
                     )
                 }
             }
@@ -1852,8 +1888,8 @@ private fun PdfPageItem(
                     .fillMaxSize()
                     .pointerInput(pageIndex, pageWidthPx, pageHeightPx, zoomScale) {
                         val invScale = 1f / zoomScale.coerceAtLeast(1f)
-                        val handleRadiusPx = 4.5.dp.toPx() * invScale
-                        val hitRadiusPx = 28.dp.toPx() * invScale
+                        val dropRadiusPx = 9.dp.toPx() * invScale
+                        val hitRadiusPx = 30.dp.toPx() * invScale
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val handles = latestSelectionHandles ?: return@awaitEachGesture
@@ -1861,19 +1897,27 @@ private fun PdfPageItem(
                             val h = size.height.toFloat().coerceAtLeast(1f)
 
                             val sx = handles.startX * w
+                            val syBot = handles.startBottom * h
                             val syLine = (handles.startTop + handles.startBottom) * 0.5f * h
-                            val sCircle = Offset(sx, handles.startTop * h - handleRadiusPx)
+                            val sCenter = Offset(
+                                x = if (handles.startOnLeftEdge) sx - dropRadiusPx else sx + dropRadiusPx,
+                                y = syBot + dropRadiusPx
+                            )
 
                             val ex = handles.endX * w
+                            val eyBot = handles.endBottom * h
                             val eyLine = (handles.endTop + handles.endBottom) * 0.5f * h
-                            val eCircle = Offset(ex, handles.endBottom * h + handleRadiusPx)
+                            val eCenter = Offset(
+                                x = if (handles.endOnLeftEdge) ex - dropRadiusPx else ex + dropRadiusPx,
+                                y = eyBot + dropRadiusPx
+                            )
 
                             val distStart = min(
-                                hypot(down.position.x - sCircle.x, down.position.y - sCircle.y),
+                                hypot(down.position.x - sCenter.x, down.position.y - sCenter.y),
                                 hypot(down.position.x - sx, down.position.y - syLine)
                             )
                             val distEnd = min(
-                                hypot(down.position.x - eCircle.x, down.position.y - eCircle.y),
+                                hypot(down.position.x - eCenter.x, down.position.y - eCenter.y),
                                 hypot(down.position.x - ex, down.position.y - eyLine)
                             )
 

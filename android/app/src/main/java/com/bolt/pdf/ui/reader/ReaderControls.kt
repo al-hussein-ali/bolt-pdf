@@ -178,6 +178,8 @@ internal fun FastScrollBar(
     onScrubToPage: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val latestCurrentPage by rememberUpdatedState(currentPage)
+    val latestOnScrubToPage by rememberUpdatedState(onScrubToPage)
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
@@ -231,7 +233,7 @@ internal fun FastScrollBar(
                         detectVerticalDragGestures(
                             onDragStart = {
                                 isDragging = true
-                                dragFraction = (currentPage.toFloat() / max(1, totalPages - 1)).coerceIn(0f, 1f)
+                                dragFraction = (latestCurrentPage.toFloat() / max(1, totalPages - 1)).coerceIn(0f, 1f)
                             },
                             onDragEnd = { isDragging = false },
                             onDragCancel = { isDragging = false },
@@ -240,7 +242,7 @@ internal fun FastScrollBar(
                                 val nextFrac = (dragFraction + dragAmount / trackHeightPx).coerceIn(0f, 1f)
                                 dragFraction = nextFrac
                                 val target = (nextFrac * (totalPages - 1)).roundToInt().coerceIn(0, totalPages - 1)
-                                onScrubToPage(target)
+                                latestOnScrubToPage(target)
                             }
                         )
                     },

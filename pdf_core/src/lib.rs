@@ -24,7 +24,7 @@ use crate::search::{extract_page_text_content, search_document_pages};
 
 uniffi::setup_scaffolding!();
 
-const MAX_TILE_EDGE_PX: u32 = 2048;
+const MAX_TILE_EDGE_PX: u32 = 4096;
 
 #[derive(uniffi::Error, thiserror::Error, Debug)]
 pub enum PdfError {

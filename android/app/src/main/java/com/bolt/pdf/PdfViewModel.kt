@@ -1,9 +1,11 @@
 package com.bolt.pdf
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.Application
 import android.app.LocaleManager
 import android.app.PendingIntent
+import android.util.LruCache
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
@@ -32,9 +34,11 @@ import com.bolt.pdf.ui.SYSTEM_LANGUAGE_TAG
 import com.bolt.pdf.ui.SplitTarget
 import com.bolt.pdf.ui.createLocalizedContext
 import com.bolt.pdf.ui.renderTextBoxOverlayPng
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +64,8 @@ import uniffi.pdf_core.SearchMatch
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.abs
@@ -148,11 +154,34 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val MAX_CACHE_BYTES: Long = 150L * 1024L * 1024L // 150 MB
-        private const val MAX_BASE_EDGE_PX: Int = 2560
+        private const val MAX_ZOOM_SCALE: Float = 10.0f
         private const val MAX_TILE_EDGE_PX: Int = 4096
+        private const val MIN_PAGE_BITMAP_CACHE_KB: Int = 16 * 1024 // 16 MB for old/low-RAM phones
+        private const val MAX_PAGE_BITMAP_CACHE_KB: Int = 96 * 1024 // 96 MB for modern phones
     }
 
     private val appContext = application.applicationContext
+    private val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    private val isLowRamDevice: Boolean = activityManager?.isLowRamDevice == true
+    private val maxBaseEdgePx: Int = if (isLowRamDevice || (activityManager?.memoryClass ?: 192) <= 128) {
+        1600
+    } else {
+        2048
+    }
+    private val pageBitmapCacheMaxKb: Int = run {
+        val memClassMb = (activityManager?.memoryClass ?: 192).coerceAtLeast(64)
+        val fraction = if (isLowRamDevice) 0.14 else 0.22
+        val targetKb = (memClassMb * 1024 * fraction).toInt()
+        targetKb.coerceIn(MIN_PAGE_BITMAP_CACHE_KB, MAX_PAGE_BITMAP_CACHE_KB)
+    }
+    private val pageBitmapCache = object : LruCache<String, Bitmap>(pageBitmapCacheMaxKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+    private val inFlightBaseRenders = ConcurrentHashMap<String, Deferred<Bitmap?>>()
+    private val activeVisibleRenders = AtomicInteger(0)
+    private var prefetchJob: Job? = null
     private val engine: PdfEngine by lazy {
         BoltEngineHolder.getOrCreate(appContext)
     }
@@ -919,6 +948,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun applyOpenResult(result: DocumentOpenResult) {
         pageTextCache.clear()
+        clearPageBitmapCache()
         BoltEngineHolder.activeReadingFileHash = result.progress.fileHash
         if (result.progress.fileHash in _hiddenFromRecentHashes.value) {
             val nextHidden = _hiddenFromRecentHashes.value - result.progress.fileHash
@@ -960,6 +990,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         engine.cancelActiveSearch()
         pageTextCache.clear()
+        clearPageBitmapCache()
         _orientationMode.value = OrientationMode.PORTRAIT
         viewModelScope.launch(Dispatchers.IO) {
             engine.closeDocument()
@@ -1219,7 +1250,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
             val total = state.progress.totalPages.toInt().coerceAtLeast(1)
             val clampedPage = pageIndex.coerceIn(0, total - 1).toUInt()
             val clampedOffset = offsetFraction.coerceIn(0f, 1f)
-            val clampedZoom = zoomScale.coerceIn(1f, 5f)
+            val clampedZoom = zoomScale.coerceIn(1f, MAX_ZOOM_SCALE)
             val clampedPan = panOffsetXFraction.coerceIn(-1f, 1f)
             val nowUnix = System.currentTimeMillis() / 1000L
 
@@ -1359,37 +1390,106 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         return state.searchMatches[prev]
     }
 
-    suspend fun renderBasePageBitmap(
-        pageIndex: Int,
-        targetWidthPx: Int,
-        targetHeightPx: Int,
-        rotation: PageRotation,
-        darkMode: Boolean
-    ): Bitmap? = withContext(Dispatchers.Default) {
-        if (targetWidthPx <= 0 || targetHeightPx <= 0) return@withContext null
+    private fun computeBaseRenderSize(targetWidthPx: Int, targetHeightPx: Int): Pair<Int, Int> {
         val maxDim = max(targetWidthPx, targetHeightPx)
-        val scale = if (maxDim > MAX_BASE_EDGE_PX) {
-            MAX_BASE_EDGE_PX.toFloat() / maxDim.toFloat()
+        val scale = if (maxDim > maxBaseEdgePx) {
+            maxBaseEdgePx.toFloat() / maxDim.toFloat()
         } else {
             1f
         }
         val w = (targetWidthPx * scale).roundToInt().coerceAtLeast(1)
         val h = (targetHeightPx * scale).roundToInt().coerceAtLeast(1)
+        return w to h
+    }
 
-        val bitmap = acquireBitmap(w, h)
-        val ok = NativeZeroCopy.renderPageDirect(
-            enginePtr = engine.rawEnginePtr(),
-            pageIndex = pageIndex,
-            bitmap = bitmap,
-            manualRotationOrdinal = rotation.ordinal,
-            darkMode = darkMode
-        )
-        if (ok) {
-            bitmap
-        } else {
-            releaseBitmapToPool(bitmap)
-            null
+    private fun buildPageCacheKey(
+        pageIndex: Int,
+        widthPx: Int,
+        heightPx: Int,
+        rotation: PageRotation
+    ): String {
+        val fileHash = BoltEngineHolder.activeReadingFileHash ?: "doc"
+        return "$fileHash:$pageIndex:${widthPx}x${heightPx}:${rotation.ordinal}"
+    }
+
+    private fun clearPageBitmapCache() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        inFlightBaseRenders.clear()
+        pageBitmapCache.evictAll()
+    }
+
+    fun getCachedBasePageBitmap(
+        pageIndex: Int,
+        targetWidthPx: Int,
+        targetHeightPx: Int,
+        rotation: PageRotation
+    ): Bitmap? {
+        if (targetWidthPx <= 0 || targetHeightPx <= 0) return null
+        val (w, h) = computeBaseRenderSize(targetWidthPx, targetHeightPx)
+        val key = buildPageCacheKey(pageIndex, w, h, rotation)
+        return pageBitmapCache.get(key)?.takeIf { !it.isRecycled }
+    }
+
+    suspend fun renderBasePageBitmap(
+        pageIndex: Int,
+        targetWidthPx: Int,
+        targetHeightPx: Int,
+        rotation: PageRotation,
+        darkMode: Boolean,
+        isPrefetch: Boolean = false
+    ): Bitmap? {
+        if (targetWidthPx <= 0 || targetHeightPx <= 0) return null
+        val docHash = BoltEngineHolder.activeReadingFileHash ?: return null
+        val (w, h) = computeBaseRenderSize(targetWidthPx, targetHeightPx)
+        val key = buildPageCacheKey(pageIndex, w, h, rotation)
+
+        // Fast path: synchronous LRU cache hit (0 ms, no mutex contention)
+        pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+
+        // Deduplicate concurrent requests for the same page (e.g. UI + prefetch)
+        val existing = inFlightBaseRenders[key]
+        if (existing != null && existing.isActive) {
+            return existing.await()?.takeIf { !it.isRecycled }
         }
+
+        val deferred = viewModelScope.async(Dispatchers.Default) {
+            if (isPrefetch) {
+                // Yield briefly if a visible page is currently waiting/rendering so it gets priority
+                while (activeVisibleRenders.get() > 0) {
+                    delay(25L)
+                }
+                pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@async it }
+            } else {
+                activeVisibleRenders.incrementAndGet()
+            }
+            try {
+                // Double-check cache after acquiring priority
+                pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@async it }
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val ok = NativeZeroCopy.renderPageDirect(
+                    enginePtr = engine.rawEnginePtr(),
+                    pageIndex = pageIndex,
+                    bitmap = bitmap,
+                    manualRotationOrdinal = rotation.ordinal,
+                    darkMode = darkMode
+                )
+                if (ok && BoltEngineHolder.activeReadingFileHash == docHash) {
+                    pageBitmapCache.put(key, bitmap)
+                    bitmap
+                } else {
+                    bitmap.recycle()
+                    null
+                }
+            } finally {
+                if (!isPrefetch) {
+                    activeVisibleRenders.decrementAndGet()
+                }
+                inFlightBaseRenders.remove(key)
+            }
+        }
+        inFlightBaseRenders[key] = deferred
+        return deferred.await()?.takeIf { !it.isRecycled }
     }
 
     fun prefetchAdjacentPages(
@@ -1399,14 +1499,25 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         rotation: PageRotation,
     ) {
         if (targetWidthPx <= 0 || dimensions.isEmpty()) return
-        viewModelScope.launch(Dispatchers.Default) {
-            for (offset in listOf(1, -1)) {
+        prefetchJob?.cancel()
+        val offsets = if (isLowRamDevice) listOf(1, -1) else listOf(1, -1, 2)
+        prefetchJob = viewModelScope.launch(Dispatchers.Default) {
+            for (offset in offsets) {
                 val idx = currentPage + offset
                 if (idx !in dimensions.indices) continue
                 val aspect = dimensions[idx].aspectRatio.coerceAtLeast(0.1f)
                 val targetH = (targetWidthPx / aspect).roundToInt().coerceAtLeast(1)
-                val bmp = renderBasePageBitmap(idx, targetWidthPx, targetH, rotation, darkMode = false)
-                releaseBitmapToPool(bmp)
+                if (getCachedBasePageBitmap(idx, targetWidthPx, targetH, rotation) != null) {
+                    continue
+                }
+                renderBasePageBitmap(
+                    pageIndex = idx,
+                    targetWidthPx = targetWidthPx,
+                    targetHeightPx = targetH,
+                    rotation = rotation,
+                    darkMode = false,
+                    isPrefetch = true
+                )
             }
         }
     }

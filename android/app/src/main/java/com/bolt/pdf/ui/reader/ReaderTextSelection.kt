@@ -354,22 +354,81 @@ internal fun findNearestCharIndex(content: PageTextContent, normX: Float, normY:
     return if (bestIdx >= 0) bestIdx else 0
 }
 
+private fun isCombiningMark(text: String): Boolean {
+    return text.isNotEmpty() && text.all { ch ->
+        val t = Character.getType(ch)
+        t == Character.NON_SPACING_MARK.toInt() ||
+            t == Character.COMBINING_SPACING_MARK.toInt() ||
+            t == Character.ENCLOSING_MARK.toInt()
+    }
+}
+
+private fun isWordSeparatorChar(text: String): Boolean {
+    if (text.isEmpty()) return true
+    return text.all { ch ->
+        ch.isWhitespace() ||
+            ch == '\u00A0' || ch == '\u200B' || ch == '\uFEFF' ||
+            ch in ".,،؛؟;:!?()[]{}«»\"'—–-/•…·*+|\\<>="
+    }
+}
+
+private fun computeLineSpaceThreshold(lineChars: List<VisualChar>): Float {
+    val widths = lineChars
+        .filter { !isCombiningMark(it.text) }
+        .map { it.rect.right - it.rect.left }
+        .filter { it > 0.001f }
+        .sorted()
+    val medianWidth = if (widths.isNotEmpty()) widths[widths.size / 2] else 0.01f
+    return (medianWidth * 0.28f).coerceAtLeast(0.0025f)
+}
+
+private fun hasWordGapBetween(
+    prev: VisualChar,
+    cur: VisualChar,
+    isRtl: Boolean,
+    spaceThreshold: Float
+): Boolean {
+    if (isCombiningMark(prev.text) || isCombiningMark(cur.text)) return false
+    val gap = if (isRtl) {
+        prev.rect.left - cur.rect.right
+    } else {
+        cur.rect.left - prev.rect.right
+    }
+    return gap > spaceThreshold
+}
+
 internal fun expandToWord(content: PageTextContent, index: Int): Pair<Int, Int> {
     val vChars = getVisualPageText(content).chars
     if (vChars.isEmpty()) return 0 to 0
-    var start = index.coerceIn(0, vChars.lastIndex)
-    var end = start
-    val lineIdx = vChars[start].lineIdx
-    while (start > 0 &&
-        vChars[start - 1].lineIdx == lineIdx &&
-        vChars[start - 1].text.none { it.isWhitespace() }
-    ) {
+    val safeIndex = index.coerceIn(0, vChars.lastIndex)
+    val anchor = vChars[safeIndex]
+    val lineIdx = anchor.lineIdx
+    val isRtl = anchor.lineIsRtl
+
+    // If user long-pressed directly on whitespace or punctuation, select only that single item
+    if (isWordSeparatorChar(anchor.text)) {
+        return safeIndex to safeIndex
+    }
+
+    val lineChars = vChars.filter { it.lineIdx == lineIdx }
+    val spaceThreshold = computeLineSpaceThreshold(lineChars)
+
+    var start = safeIndex
+    var end = safeIndex
+    while (start > 0) {
+        val prev = vChars[start - 1]
+        val cur = vChars[start]
+        if (prev.lineIdx != lineIdx) break
+        if (isWordSeparatorChar(prev.text)) break
+        if (hasWordGapBetween(prev, cur, isRtl, spaceThreshold)) break
         start--
     }
-    while (end < vChars.lastIndex &&
-        vChars[end + 1].lineIdx == lineIdx &&
-        vChars[end + 1].text.none { it.isWhitespace() }
-    ) {
+    while (end < vChars.lastIndex) {
+        val cur = vChars[end]
+        val next = vChars[end + 1]
+        if (next.lineIdx != lineIdx) break
+        if (isWordSeparatorChar(next.text)) break
+        if (hasWordGapBetween(cur, next, isRtl, spaceThreshold)) break
         end++
     }
     return start to end
@@ -433,7 +492,9 @@ internal fun buildSelection(
             startBottom = firstLineRect.bottom,
             endX = if (lastChar.lineIsRtl) lastLineRect.left else lastLineRect.right,
             endTop = lastLineRect.top,
-            endBottom = lastLineRect.bottom
+            endBottom = lastLineRect.bottom,
+            startOnLeftEdge = !firstChar.lineIsRtl,
+            endOnLeftEdge = lastChar.lineIsRtl
         )
     } else {
         SelectionHandleBounds(0f, 0f, 0f, 0f, 0f, 0f)
