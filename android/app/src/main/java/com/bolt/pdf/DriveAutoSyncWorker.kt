@@ -1,7 +1,15 @@
 package com.bolt.pdf
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -142,6 +150,66 @@ object DriveAutoSyncScheduler {
     }
 }
 
+private object DriveSyncNotificationHelper {
+    private const val CHANNEL_ID = "bolt_drive_sync"
+    private const val NOTIFICATION_ID = 4102
+
+    private fun canNotify(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    private fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Google Drive Sync",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Shows progress while PDFs sync or upload in the background"
+                    setShowBadge(false)
+                }
+                manager.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    fun showProgress(context: Context, title: String, content: String, progress: Int = -1, max: Int = 0) {
+        if (!canNotify(context)) return
+        ensureChannel(context)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle(title)
+            .setContentText(content)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+        if (progress >= 0 && max > 0) {
+            builder.setProgress(max, progress.coerceIn(0, max), false)
+        } else {
+            builder.setProgress(0, 0, true)
+        }
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, builder.build())
+        }
+    }
+
+    fun dismiss(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+        }
+    }
+}
+
 class DriveAutoSyncWorker(
     appContext: Context,
     params: WorkerParameters,
@@ -162,6 +230,11 @@ class DriveAutoSyncWorker(
         }
 
         return@withContext try {
+            DriveSyncNotificationHelper.showProgress(
+                context = applicationContext,
+                title = "Google Drive Sync",
+                content = "Checking Google Drive…"
+            )
             val engine = BoltEngineHolder.getOrCreate(applicationContext)
             val token = syncManager.fetchAccessToken()
             val (manifestId, remoteItems) = syncManager.loadManifest(token)
@@ -173,8 +246,16 @@ class DriveAutoSyncWorker(
 
             // 1. Always upload/push BEFORE fetching so newer local progress is never overwritten
             if (settings.autoUploadEnabled && localRows.isNotEmpty()) {
-                for (row in localRows) {
-                    val (resolvedFile, isTemp) = resolveLocalFile(row) ?: continue
+                val totalUpload = localRows.size
+                localRows.forEachIndexed { idx, row ->
+                    DriveSyncNotificationHelper.showProgress(
+                        context = applicationContext,
+                        title = "Uploading to Google Drive",
+                        content = "${row.displayName} (${idx + 1}/$totalUpload)",
+                        progress = idx,
+                        max = totalUpload
+                    )
+                    val (resolvedFile, isTemp) = resolveLocalFile(row) ?: return@forEachIndexed
                     try {
                         val existingRemote = manifestMap[row.fileHash]
                         val driveId = existingRemote?.driveFileId?.takeIf { it.isNotBlank() }
@@ -190,7 +271,7 @@ class DriveAutoSyncWorker(
                                     displayName = row.displayName,
                                     localFile = resolvedFile
                                 )
-                            } ?: continue
+                            } ?: return@forEachIndexed
 
                         if (!settings.keepOldVersions) {
                             val olderSameName = manifestMap.values.filter { old ->
@@ -239,15 +320,23 @@ class DriveAutoSyncWorker(
 
             // 2. Auto-sync (fetch from Drive) after upload completes
             if (settings.autoSyncEnabled) {
-                for (remote in manifestMap.values) {
+                val remoteValues = manifestMap.values.toList()
+                remoteValues.forEachIndexed { idx, remote ->
+                    DriveSyncNotificationHelper.showProgress(
+                        context = applicationContext,
+                        title = "Syncing from Google Drive",
+                        content = "${remote.displayName} (${idx + 1}/${remoteValues.size})",
+                        progress = idx,
+                        max = remoteValues.size
+                    )
                     // Never overwrite the book the user is currently reading
-                    if (remote.fileHash == BoltEngineHolder.activeReadingFileHash) continue
+                    if (remote.fileHash == BoltEngineHolder.activeReadingFileHash) return@forEachIndexed
 
                     val local = localByHash[remote.fileHash]
                     if (local == null) {
                         val driveId = remote.driveFileId.takeIf { it.isNotBlank() }
                             ?: syncManager.findAppDataFileByHash(token, remote.fileHash)
-                            ?: continue
+                            ?: return@forEachIndexed
                         val (newUri, newFallback) = runCatching {
                             syncManager.downloadPdfToDevice(
                                 accessToken = token,
@@ -255,7 +344,7 @@ class DriveAutoSyncWorker(
                                 displayName = remote.displayName,
                                 fileHash = remote.fileHash
                             )
-                        }.getOrNull() ?: continue
+                        }.getOrNull() ?: return@forEachIndexed
 
                         val rotation = runCatching {
                             PageRotation.valueOf(remote.manualRotation)
@@ -301,6 +390,8 @@ class DriveAutoSyncWorker(
             Result.failure()
         } catch (_: Exception) {
             Result.retry()
+        } finally {
+            DriveSyncNotificationHelper.dismiss(applicationContext)
         }
     }
 

@@ -33,6 +33,7 @@ import com.bolt.pdf.ui.PdfEditorSession
 import com.bolt.pdf.ui.SYSTEM_LANGUAGE_TAG
 import com.bolt.pdf.ui.SplitTarget
 import com.bolt.pdf.ui.createLocalizedContext
+import com.bolt.pdf.ui.extractPageLogicalText
 import com.bolt.pdf.ui.renderTextBoxOverlayPng
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -1849,6 +1850,169 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun defaultTxtFileName(pdfDisplayName: String): String {
+        val base = pdfDisplayName
+            .trim()
+            .removeSuffix(".pdf")
+            .removeSuffix(".PDF")
+            .trim()
+            .ifEmpty { "Document" }
+        return "$base.txt"
+    }
+
+    fun defaultConvertedFileName(sourceDisplayName: String, targetExt: String): String {
+        val base = sourceDisplayName
+            .trim()
+            .substringBeforeLast('.', missingDelimiterValue = sourceDisplayName.trim())
+            .trim()
+            .ifEmpty { "Document" }
+        return "$base.$targetExt"
+    }
+
+    fun convertEpubUriToTextUri(
+        sourceUri: Uri,
+        outputUri: Uri,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isToolProcessing.value = true
+            var tempFile: File? = null
+            try {
+                val resolved = resolveToReadableTempFile(sourceUri, null, "epub_to_txt", ".epub")
+                    ?: throw IllegalStateException(str(R.string.msg_invalid_pdf_source))
+                if (resolved.second) tempFile = resolved.first
+                val stream = appContext.contentResolver.openOutputStream(outputUri)
+                    ?: throw IllegalStateException(str(R.string.msg_unable_to_write_destination))
+                val wroteText = stream.use { EpubConverter.convertEpubToText(resolved.first, it) }
+                _snackbarMessages.tryEmit(
+                    if (wroteText) str(R.string.msg_txt_saved) else str(R.string.msg_epub_empty)
+                )
+                withContext(Dispatchers.Main) { onComplete(wroteText) }
+            } catch (e: Exception) {
+                _snackbarMessages.tryEmit(str(R.string.msg_epub_failed, e.message ?: unknownErrorText()))
+                withContext(Dispatchers.Main) { onComplete(false) }
+            } finally {
+                tempFile?.delete()
+                _isToolProcessing.value = false
+            }
+        }
+    }
+
+    fun convertEpubUriToPdfUri(
+        sourceUri: Uri,
+        outputUri: Uri,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isToolProcessing.value = true
+            var tempFile: File? = null
+            try {
+                val resolved = resolveToReadableTempFile(sourceUri, null, "epub_to_pdf", ".epub")
+                    ?: throw IllegalStateException(str(R.string.msg_invalid_pdf_source))
+                if (resolved.second) tempFile = resolved.first
+                val stream = appContext.contentResolver.openOutputStream(outputUri)
+                    ?: throw IllegalStateException(str(R.string.msg_unable_to_write_destination))
+                val wrotePdf = stream.use { EpubConverter.convertEpubToPdf(resolved.first, it) }
+                _snackbarMessages.tryEmit(
+                    if (wrotePdf) str(R.string.msg_epub_pdf_saved) else str(R.string.msg_epub_empty)
+                )
+                withContext(Dispatchers.Main) { onComplete(wrotePdf) }
+            } catch (e: Exception) {
+                _snackbarMessages.tryEmit(str(R.string.msg_epub_failed, e.message ?: unknownErrorText()))
+                withContext(Dispatchers.Main) { onComplete(false) }
+            } finally {
+                tempFile?.delete()
+                _isToolProcessing.value = false
+            }
+        }
+    }
+
+    fun exportActivePdfToTextUri(
+        outputUri: Uri,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        val state = _readerState.value
+        if (state == null) {
+            onComplete(false)
+            return
+        }
+        val totalPages = state.dimensions.size
+        val rotation = state.progress.manualRotation
+        viewModelScope.launch(Dispatchers.IO) {
+            _isToolProcessing.value = true
+            try {
+                val wroteText = writePdfTextToUri(totalPages = totalPages, rotation = rotation, outputUri = outputUri)
+                _snackbarMessages.tryEmit(
+                    if (wroteText) str(R.string.msg_txt_saved) else str(R.string.msg_txt_empty)
+                )
+                withContext(Dispatchers.Main) { onComplete(wroteText) }
+            } catch (e: Exception) {
+                _snackbarMessages.tryEmit(str(R.string.msg_txt_failed, e.message ?: unknownErrorText()))
+                withContext(Dispatchers.Main) { onComplete(false) }
+            } finally {
+                _isToolProcessing.value = false
+            }
+        }
+    }
+
+    fun convertPdfUriToTextUri(
+        sourceUri: Uri,
+        outputUri: Uri,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isToolProcessing.value = true
+            var tempFile: File? = null
+            val hadActiveReader = _readerState.value != null
+            try {
+                val resolved = resolveToReadableTempFile(sourceUri, null, "pdf_to_txt", ".pdf")
+                    ?: throw IllegalStateException(str(R.string.msg_invalid_pdf_source))
+                if (resolved.second) tempFile = resolved.first
+                val displayName = resolveDisplayNameForUri(sourceUri, "Document.pdf")
+                val openResult = engine.openFromPath(resolved.first.absolutePath, sourceUri.toString(), displayName)
+                val totalPages = openResult.dimensions.size
+                val wroteText = writePdfTextToUri(totalPages = totalPages, rotation = PageRotation.DEG0, outputUri = outputUri)
+                if (!hadActiveReader) {
+                    runCatching { engine.closeDocument() }
+                }
+                _snackbarMessages.tryEmit(
+                    if (wroteText) str(R.string.msg_txt_saved) else str(R.string.msg_txt_empty)
+                )
+                withContext(Dispatchers.Main) { onComplete(wroteText) }
+            } catch (e: Exception) {
+                _snackbarMessages.tryEmit(str(R.string.msg_txt_failed, e.message ?: unknownErrorText()))
+                withContext(Dispatchers.Main) { onComplete(false) }
+            } finally {
+                tempFile?.delete()
+                _isToolProcessing.value = false
+            }
+        }
+    }
+
+    private suspend fun writePdfTextToUri(
+        totalPages: Int,
+        rotation: PageRotation,
+        outputUri: Uri,
+    ): Boolean {
+        val stream = appContext.contentResolver.openOutputStream(outputUri)
+            ?: throw IllegalStateException(str(R.string.msg_unable_to_write_destination))
+        var wroteAnyPage = false
+        stream.bufferedWriter(Charsets.UTF_8).use { writer ->
+            for (pageIdx in 0 until totalPages) {
+                val content = engine.getPageTextContent(pageIdx.toUInt(), rotation)
+                val pageText = extractPageLogicalText(content)
+                if (pageText.isNotBlank()) {
+                    if (wroteAnyPage) {
+                        writer.write("\n\n")
+                    }
+                    writer.write(pageText)
+                    wroteAnyPage = true
+                }
+            }
+        }
+        return wroteAnyPage
+    }
+
     fun openPdfForEdit(
         uri: Uri,
         displayName: String,
@@ -2325,6 +2489,9 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
     private val _driveStoredFiles = MutableStateFlow<List<DriveStoredFile>>(emptyList())
     val driveStoredFiles: StateFlow<List<DriveStoredFile>> = _driveStoredFiles.asStateFlow()
 
+    private val _driveStorageQuota = MutableStateFlow<DriveStorageQuota?>(null)
+    val driveStorageQuota: StateFlow<DriveStorageQuota?> = _driveStorageQuota.asStateFlow()
+
     private val _isLoadingDriveFiles = MutableStateFlow(false)
     val isLoadingDriveFiles: StateFlow<Boolean> = _isLoadingDriveFiles.asStateFlow()
 
@@ -2335,6 +2502,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val token = driveSyncManager.fetchAccessToken()
                 _driveStoredFiles.value = driveSyncManager.listAppDataPdfFiles(token)
+                _driveStorageQuota.value = runCatching { driveSyncManager.getStorageQuota(token) }.getOrNull()
             } catch (e: DriveAuthResolutionException) {
                 pendingDriveRetryAction = { loadDriveStoredFiles() }
                 _driveAuthPendingIntent.tryEmit(e.pendingIntent)
@@ -2364,6 +2532,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                     driveSyncManager.saveManifest(token, manifestId, filtered)
                 }
                 _driveStoredFiles.value = _driveStoredFiles.value.filterNot { it.id == file.id }
+                _driveStorageQuota.value = runCatching { driveSyncManager.getStorageQuota(token) }.getOrNull()
                 _snackbarMessages.tryEmit(str(R.string.drive_file_deleted, file.name))
             } catch (e: DriveAuthResolutionException) {
                 pendingDriveRetryAction = { deleteDriveStoredFile(file) }

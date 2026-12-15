@@ -1,8 +1,10 @@
 package com.bolt.pdf.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -69,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bolt.pdf.DriveAutoSyncSettings
+import com.bolt.pdf.DriveStorageQuota
 import com.bolt.pdf.DriveStoredFile
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,6 +82,7 @@ fun SettingsScreen(
     selectedLanguageTag: String,
     driveAccountEmail: String?,
     driveStoredFiles: List<DriveStoredFile>,
+    driveStorageQuota: DriveStorageQuota? = null,
     isLoadingDriveFiles: Boolean,
     driveAutoSyncSettings: DriveAutoSyncSettings,
     onBack: () -> Unit,
@@ -90,6 +95,10 @@ fun SettingsScreen(
     onUpdateAutoSyncSettings: ((DriveAutoSyncSettings) -> DriveAutoSyncSettings) -> Unit,
     onOpenMergePdfs: () -> Unit,
     onOpenImagesToPdf: () -> Unit,
+    onConvertPdfToText: () -> Unit = {},
+    onConvertEpubToPdf: () -> Unit = {},
+    onConvertEpubToText: () -> Unit = {},
+    isProcessing: Boolean = false,
     onPickMarkdown: () -> Unit,
 ) {
     val strings = LocalAppStrings.current
@@ -212,6 +221,27 @@ fun SettingsScreen(
                     title = strings.imagesToPdf,
                     subtitle = strings.imagesToPdfSubtitle,
                     onClick = onOpenImagesToPdf
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ToolRow(
+                    icon = Icons.Default.Description,
+                    title = strings.pdfToText,
+                    subtitle = strings.pdfToTextSubtitle,
+                    onClick = onConvertPdfToText
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ToolRow(
+                    icon = Icons.Default.Description,
+                    title = strings.epubToPdf,
+                    subtitle = strings.epubToPdfSubtitle,
+                    onClick = onConvertEpubToPdf
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ToolRow(
+                    icon = Icons.Default.Description,
+                    title = strings.epubToText,
+                    subtitle = strings.epubToTextSubtitle,
+                    onClick = onConvertEpubToText
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ToolRow(
@@ -386,17 +416,45 @@ fun SettingsScreen(
     if (showDriveStorageDialog) {
         DriveStorageDialog(
             files = driveStoredFiles,
+            quota = driveStorageQuota,
             isLoading = isLoadingDriveFiles,
             onRefresh = onLoadDriveStoredFiles,
             onDeleteFile = onDeleteDriveStoredFile,
             onDismiss = { showDriveStorageDialog = false }
         )
     }
+
+    if (isProcessing) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                tonalElevation = 6.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                    Text(
+                        text = strings.convertingToText,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun DriveStorageDialog(
     files: List<DriveStoredFile>,
+    quota: DriveStorageQuota?,
     isLoading: Boolean,
     onRefresh: () -> Unit,
     onDeleteFile: (DriveStoredFile) -> Unit,
@@ -425,7 +483,75 @@ private fun DriveStorageDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (quota != null && quota.limitBytes > 0L) {
+                    val usedFraction = (quota.usedBytes.toFloat() / quota.limitBytes.toFloat()).coerceIn(0f, 1f)
+                    val isNearFull = usedFraction >= 0.85f
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { usedFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                                color = if (isNearFull) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(
+                                        text = strings.storageUsed,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = formatDriveSize(quota.usedBytes),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isNearFull) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = strings.storageRemaining,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = formatDriveSize(quota.remainingBytes),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = strings.storageTotal,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = formatDriveSize(quota.limitBytes),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 Text(
                     text = strings.driveStorageSummary(files.size, formatDriveSize(totalBytes)),
                     style = MaterialTheme.typography.labelLarge,

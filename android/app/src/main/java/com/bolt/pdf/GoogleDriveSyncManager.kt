@@ -51,6 +51,12 @@ data class DriveStoredFile(
     val fileHash: String?,
 )
 
+data class DriveStorageQuota(
+    val limitBytes: Long,
+    val usedBytes: Long,
+    val remainingBytes: Long,
+)
+
 data class DriveManifestItem(
     val fileHash: String,
     val displayName: String,
@@ -335,9 +341,9 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     /**
-     * Returns remaining Google Drive storage in bytes, or null if quota is unlimited/unavailable.
+     * Returns Google Drive storage quota (total limit, used, remaining), or null if unlimited/unavailable.
      */
-    suspend fun getRemainingStorageBytes(accessToken: String): Long? = withContext(Dispatchers.IO) {
+    suspend fun getStorageQuota(accessToken: String): DriveStorageQuota? = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url("$DRIVE_ABOUT_URL?fields=storageQuota")
             .header("Authorization", "Bearer $accessToken")
@@ -353,9 +359,19 @@ class GoogleDriveSyncManager(private val context: Context) {
             val limit = quota.optString("limit", "").toLongOrNull() ?: return@withContext null
             if (limit <= 0L) return@withContext null
             val usage = quota.optString("usage", "").toLongOrNull() ?: 0L
-            (limit - usage).coerceAtLeast(0L)
+            DriveStorageQuota(
+                limitBytes = limit,
+                usedBytes = usage.coerceAtLeast(0L),
+                remainingBytes = (limit - usage).coerceAtLeast(0L)
+            )
         }
     }
+
+    /**
+     * Returns remaining Google Drive storage in bytes, or null if quota is unlimited/unavailable.
+     */
+    suspend fun getRemainingStorageBytes(accessToken: String): Long? =
+        getStorageQuota(accessToken)?.remainingBytes
 
     /**
      * Lists PDF files stored in the app's private Google Drive appDataFolder (excluding the sync manifest).

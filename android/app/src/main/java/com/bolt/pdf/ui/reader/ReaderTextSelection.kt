@@ -162,6 +162,7 @@ import uniffi.pdf_core.NormalizedRect
 import uniffi.pdf_core.PageDimension
 import uniffi.pdf_core.PageTextContent
 import uniffi.pdf_core.SearchMatch
+import java.text.Normalizer
 import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -279,27 +280,19 @@ internal fun getVisualPageText(content: PageTextContent): VisualPageText {
         // Ensure combining diacritics (tashkeel) always follow their base letter, never precede it
         val normalizedOrder = ArrayList<RawItem>(deduped.size)
         val pendingMarks = mutableListOf<RawItem>()
+        var lastBaseItem: RawItem? = null
         for (item in deduped) {
-            val isMark = item.text.isNotEmpty() && item.text.all { ch ->
-                val t = Character.getType(ch)
-                t == Character.NON_SPACING_MARK.toInt() ||
-                    t == Character.COMBINING_SPACING_MARK.toInt() ||
-                    t == Character.ENCLOSING_MARK.toInt()
-            }
+            val isMark = isCombiningMark(item.text)
             if (isMark) {
-                if (normalizedOrder.isNotEmpty()) {
-                    // Attach after the last base letter if close, otherwise hold until next base letter
-                    val prev = normalizedOrder.last()
-                    if (abs(prev.midX - item.midX) < medianH * 0.8f) {
-                        normalizedOrder.add(item)
-                    } else {
-                        pendingMarks.add(item)
-                    }
+                val base = lastBaseItem
+                if (base != null && abs(base.midX - item.midX) < medianH * 1.1f) {
+                    normalizedOrder.add(item)
                 } else {
                     pendingMarks.add(item)
                 }
             } else {
                 normalizedOrder.add(item)
+                lastBaseItem = item
                 if (pendingMarks.isNotEmpty()) {
                     normalizedOrder.addAll(pendingMarks)
                     pendingMarks.clear()
@@ -528,73 +521,115 @@ internal fun isStrongLtrChar(text: String): Boolean {
     return false
 }
 
+private fun sanitizeCopiedText(raw: String): String {
+    if (raw.isEmpty()) return raw
+    // Convert Arabic Presentation Forms (A/B) and ligatures (e.g., Lam-Alef, fi, fl) into
+    // standard logical Unicode characters so copied Arabic words stay properly connected.
+    val normalized = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+    val sb = StringBuilder(normalized.length)
+    for (ch in normalized) {
+        when (ch) {
+            '\u200B', '\u200E', '\u200F', '\uFEFF', '\u00AD' -> continue
+            else -> {
+                val t = Character.getType(ch)
+                val isMark = t == Character.NON_SPACING_MARK.toInt() ||
+                    t == Character.COMBINING_SPACING_MARK.toInt() ||
+                    t == Character.ENCLOSING_MARK.toInt()
+                // Drop accidental spaces immediately before a combining diacritic (haraka)
+                if (isMark && sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
+                    sb.deleteCharAt(sb.length - 1)
+                }
+                sb.append(ch)
+            }
+        }
+    }
+    return sb.toString()
+}
+
+internal fun extractPageLogicalText(content: PageTextContent): String {
+    val vChars = getVisualPageText(content).chars
+    if (vChars.isEmpty()) return ""
+    return vChars
+        .groupBy { it.lineIdx }
+        .values
+        .joinToString("\n") { lineChars -> buildLogicalLineText(lineChars) }
+        .trimEnd()
+}
+
 internal fun buildLogicalLineText(lineChars: List<VisualChar>): String {
     if (lineChars.isEmpty()) return ""
     val isRtl = lineChars.first().lineIsRtl
-    val widths = lineChars
-        .map { (it.rect.right - it.rect.left) }
-        .filter { it > 0.001f }
-        .sorted()
-    val medianWidth = if (widths.isNotEmpty()) widths[widths.size / 2] else 0.01f
-    val spaceThreshold = (medianWidth * 0.30f).coerceAtLeast(0.002f)
+    val spaceThreshold = computeLineSpaceThreshold(lineChars)
 
-    // Reconstruct tokens in visual reading order, inserting spaces at word gaps,
+    // Reconstruct tokens in visual reading order, inserting spaces ONLY between
+    // non-combining base glyphs (never splitting words around Arabic harakat/tashkeel),
     // and keeping embedded LTR runs (Latin/numbers) left-to-right on RTL lines.
     val rawTokens = ArrayList<Pair<String, Boolean>>(lineChars.size * 2)
-    for (i in lineChars.indices) {
-        val cur = lineChars[i]
-        if (i > 0) {
-            val prev = lineChars[i - 1]
+    var lastBase: VisualChar? = null
+    for (cur in lineChars) {
+        val curIsMark = isCombiningMark(cur.text)
+        val prevBase = lastBase
+        if (!curIsMark && prevBase != null) {
             val gap = if (isRtl) {
-                prev.rect.left - cur.rect.right
+                prevBase.rect.left - cur.rect.right
             } else {
-                cur.rect.left - prev.rect.right
+                cur.rect.left - prevBase.rect.right
             }
-            val hasSpace = prev.text.any { it.isWhitespace() } || cur.text.any { it.isWhitespace() }
-            if (!hasSpace && gap > spaceThreshold) {
+            val hasSpace = prevBase.text.any { it.isWhitespace() } || cur.text.any { it.isWhitespace() }
+            val alreadySpaced = rawTokens.lastOrNull()?.first == " "
+            if (!hasSpace && !alreadySpaced && gap > spaceThreshold) {
                 rawTokens.add(" " to false)
             }
         }
-        rawTokens.add(cur.text to isStrongLtrChar(cur.text))
+        val strongLtr = if (curIsMark) {
+            rawTokens.lastOrNull()?.second == true
+        } else {
+            isStrongLtrChar(cur.text)
+        }
+        rawTokens.add(cur.text to strongLtr)
+        if (!curIsMark) {
+            lastBase = cur
+        }
     }
 
-    if (!isRtl) {
-        return rawTokens.joinToString("") { it.first }
-    }
-
-    // On RTL lines, reverse contiguous strong-LTR runs (allowing internal spaces/punctuation between LTR words)
-    val result = StringBuilder(rawTokens.size)
-    var idx = 0
-    while (idx < rawTokens.size) {
-        if (rawTokens[idx].second) {
-            val runStart = idx
-            var runEnd = idx
-            var j = idx + 1
-            while (j < rawTokens.size) {
-                if (rawTokens[j].second) {
-                    runEnd = j
-                    j++
-                } else if (rawTokens[j].first == " " || rawTokens[j].first in listOf(".", ",", "-", "_", "/", ":")) {
-                    // Include separator only if followed by another LTR token
-                    if (j + 1 < rawTokens.size && rawTokens[j + 1].second) {
+    val joined = if (!isRtl) {
+        rawTokens.joinToString("") { it.first }
+    } else {
+        // On RTL lines, reverse contiguous strong-LTR runs (allowing internal spaces/punctuation between LTR words)
+        val result = StringBuilder(rawTokens.size)
+        var idx = 0
+        while (idx < rawTokens.size) {
+            if (rawTokens[idx].second) {
+                val runStart = idx
+                var runEnd = idx
+                var j = idx + 1
+                while (j < rawTokens.size) {
+                    if (rawTokens[j].second) {
+                        runEnd = j
                         j++
+                    } else if (rawTokens[j].first == " " || rawTokens[j].first in listOf(".", ",", "-", "_", "/", ":")) {
+                        // Include separator only if followed by another LTR token
+                        if (j + 1 < rawTokens.size && rawTokens[j + 1].second) {
+                            j++
+                        } else {
+                            break
+                        }
                     } else {
                         break
                     }
-                } else {
-                    break
                 }
+                for (k in runEnd downTo runStart) {
+                    result.append(rawTokens[k].first)
+                }
+                idx = runEnd + 1
+            } else {
+                result.append(rawTokens[idx].first)
+                idx++
             }
-            for (k in runEnd downTo runStart) {
-                result.append(rawTokens[k].first)
-            }
-            idx = runEnd + 1
-        } else {
-            result.append(rawTokens[idx].first)
-            idx++
         }
+        result.toString()
     }
-    return result.toString()
+    return sanitizeCopiedText(joined)
 }
 
 internal fun mergeLineRects(rects: List<NormalizedRect>): List<NormalizedRect> {

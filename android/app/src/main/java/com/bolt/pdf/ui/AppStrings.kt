@@ -299,6 +299,17 @@ data class AppStrings(
     val imagePageLabel: String,
     val insertedPageLabel: String,
     val cannotDeleteLastPage: String,
+    val pdfToText: String,
+    val pdfToTextSubtitle: String,
+    val convertToText: String,
+    val convertingToText: String,
+    val epubToPdf: String,
+    val epubToPdfSubtitle: String,
+    val epubToText: String,
+    val epubToTextSubtitle: String,
+    val storageUsed: String,
+    val storageRemaining: String,
+    val storageTotal: String,
 )
 
 fun appStringsFrom(context: Context): AppStrings = AppStrings(
@@ -534,6 +545,17 @@ fun appStringsFrom(context: Context): AppStrings = AppStrings(
     imagePageLabel = context.getString(R.string.image_page_label),
     insertedPageLabel = context.getString(R.string.inserted_page_label),
     cannotDeleteLastPage = context.getString(R.string.msg_cannot_delete_last_page),
+    pdfToText = context.getString(R.string.pdf_to_text),
+    pdfToTextSubtitle = context.getString(R.string.pdf_to_text_subtitle),
+    convertToText = context.getString(R.string.convert_to_text),
+    convertingToText = context.getString(R.string.converting_to_text),
+    epubToPdf = context.getString(R.string.epub_to_pdf),
+    epubToPdfSubtitle = context.getString(R.string.epub_to_pdf_subtitle),
+    epubToText = context.getString(R.string.epub_to_text),
+    epubToTextSubtitle = context.getString(R.string.epub_to_text_subtitle),
+    storageUsed = context.getString(R.string.storage_used),
+    storageRemaining = context.getString(R.string.storage_remaining),
+    storageTotal = context.getString(R.string.storage_total),
 )
 
 val LocalAppStrings = staticCompositionLocalOf<AppStrings> {

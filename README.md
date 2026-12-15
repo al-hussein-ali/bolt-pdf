@@ -20,13 +20,13 @@
 
 ## Features
 
-- **Blazing-Fast Native Rendering** — Powered by a Rust (`pdf_core`) engine wrapping PDFium (`pdfium-render`), memory-mapped I/O (`memmap2`), an LRU tile cache, bitmap pooling, adjacent-page prefetching, GPU-accelerated night mode, and zero-copy JNI bitmap transfers (`NativeZeroCopy`) for smooth scrolling and zooming.
-- **Smart Text Selection (LTR, RTL & Mixed BiDi)** — Accurate character/word selection with BiDi support, Arabic diacritic ordering, and duplicate-glyph cleanup.
+- **Blazing-Fast Native Rendering** — Powered by a Rust (`pdf_core`) engine wrapping PDFium (`pdfium-render`), memory-mapped I/O (`memmap2`), an adaptive Android `LruCache` (16–96 MB scaled to device RAM) with frame-0 cache hits, cancelable render queue with visible-page priority, scrollbar-drag render deferral, up to **10× zoom** with `4096px` high-DPI tiles, adjacent-page prefetching, GPU-accelerated night mode, and zero-copy JNI bitmap transfers (`NativeZeroCopy`).
+- **Smart Text Selection & Clean Arabic Copy (LTR, RTL & Mixed BiDi)** — Word-accurate initial selection using geometric glyph spacing and punctuation boundaries (including Arabic punctuation), teardrop handles anchored to baseline corners, and clean Arabic copy with حركات (tashkeel) via `NFKC` normalization and base-glyph gap tracking so words never copy with separated characters.
 - **Full-Text Search & Reading State** — Fast in-document search, bookmarks/favorites (preserved even when removed from Recent), direct single-file delete on On-Device PDFs, and automatic reading progress persistence backed by bundled SQLite (`rusqlite`, `bolt_pdf.db`).
 - **Built-in PDF Editor** — Add and position text boxes anywhere on pages (tap-to-place, drag handle, pinch-to-zoom, font size/bold/color/white-fill styling, and automatic RTL/LTR direction), organize pages (select, reorder, swap two pages, rotate, duplicate, delete, add blank pages, insert images), undo/redo, and save as a new file or overwrite — all processed on-device in Rust (`apply_pdf_edits`).
-- **On-Device PDF Tools** — Built-in PDF tools (`tools.rs`) directly inside the app with zero third-party server uploads.
+- **On-Device PDF & EPUB Tools** — Merge, split, images-to-PDF (`tools.rs`), **PDF to Text (`.txt`)** (from both the Reader menu and Settings → Tools, with scanned-PDF detection), **EPUB to PDF (`.pdf`)** with native Arabic RTL & harakat shaping (`PdfDocument` + `StaticLayout`), and **EPUB to Text (`.txt`)** — all with Save As destination/filename picker, live progress overlays, and zero third-party server uploads.
 - **Built-in Markdown Reader** — Native Markdown viewer with GFM tables, callouts, task lists, clickable links, and automatic RTL/LTR direction support.
-- **Private Google Drive Cloud Sync & Scheduled Backup** — Optional sync using Google Drive's isolated `appDataFolder` (`drive.appdata` scope) for Recent & On-Device PDFs, reading progress, and favorites — featuring SHA-256 deduplication, quota checks, conflict resolution, in-app Drive storage management (list & delete uploaded files), and **WorkManager background Auto-Upload & Auto-Sync** (custom daily schedule, Wi-Fi-only option, keep/replace old edited versions, active-reader protection, and instant progress sync on close).
+- **Private Google Drive Cloud Sync & Scheduled Backup** — Optional sync using Google Drive's isolated `appDataFolder` (`drive.appdata` scope) for Recent & On-Device PDFs, reading progress, and favorites — featuring SHA-256 deduplication, conflict resolution, an upgraded **Manage Drive Storage** screen (visual progress bar with **Used**, **Remaining**, and **Total** quota plus file listing/deletion), live **background sync/upload progress notifications**, and **WorkManager daily Auto-Upload & Auto-Sync** (custom schedule, Wi-Fi-only option, keep/replace old edited versions, active-reader protection, and instant progress sync on close).
 - **Multi-Language Interface** — Built-in **English** and **Arabic (العربية)** UI with automatic RTL support, Android per-app language integration, and zero-code XML localization ([add a language](TRANSLATING.md)).
 
 ---
@@ -52,7 +52,8 @@
 │       ├── MainActivity.kt         # App entry point & navigation host
 │       ├── PdfViewModel.kt         # State management, library & sync orchestration
 │       ├── GoogleDriveSyncManager.kt # Google Sign-In & Drive appDataFolder REST client
-│       ├── DriveAutoSyncWorker.kt  # WorkManager daily Auto-Upload/Auto-Sync & BoltEngineHolder
+│       ├── DriveAutoSyncWorker.kt  # WorkManager daily Auto-Upload/Auto-Sync, notifications & BoltEngineHolder
+│       ├── EpubConverter.kt        # Pure-Kotlin EPUB to PDF (RTL/harakat) & EPUB to Text converter
 │       ├── NativeZeroCopy.kt       # Direct JNI bitmap rendering bridge
 │       └── ui/
 │           ├── HomeScreen.kt       # Recent, On Device & Favorites library screen

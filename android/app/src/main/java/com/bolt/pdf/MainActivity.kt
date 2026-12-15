@@ -106,6 +106,63 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            var pendingPdfToTextSourceUri by remember { mutableStateOf<Uri?>(null) }
+            val pdfToTextSaveLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("text/plain")
+            ) { outUri ->
+                val srcUri = pendingPdfToTextSourceUri
+                pendingPdfToTextSourceUri = null
+                if (srcUri != null && outUri != null) {
+                    viewModel.convertPdfUriToTextUri(srcUri, outUri)
+                }
+            }
+            val pdfToTextSourceLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { srcUri ->
+                if (srcUri != null) {
+                    pendingPdfToTextSourceUri = srcUri
+                    val name = viewModel.resolveDisplayNameForUri(srcUri, "Document.pdf")
+                    pdfToTextSaveLauncher.launch(viewModel.defaultTxtFileName(name))
+                }
+            }
+            var pendingEpubToPdfSourceUri by remember { mutableStateOf<Uri?>(null) }
+            val epubToPdfSaveLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/pdf")
+            ) { outUri ->
+                val srcUri = pendingEpubToPdfSourceUri
+                pendingEpubToPdfSourceUri = null
+                if (srcUri != null && outUri != null) {
+                    viewModel.convertEpubUriToPdfUri(srcUri, outUri)
+                }
+            }
+            val epubToPdfSourceLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { srcUri ->
+                if (srcUri != null) {
+                    pendingEpubToPdfSourceUri = srcUri
+                    val name = viewModel.resolveDisplayNameForUri(srcUri, "Book.epub")
+                    epubToPdfSaveLauncher.launch(viewModel.defaultConvertedFileName(name, "pdf"))
+                }
+            }
+            var pendingEpubToTextSourceUri by remember { mutableStateOf<Uri?>(null) }
+            val epubToTextSaveLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("text/plain")
+            ) { outUri ->
+                val srcUri = pendingEpubToTextSourceUri
+                pendingEpubToTextSourceUri = null
+                if (srcUri != null && outUri != null) {
+                    viewModel.convertEpubUriToTextUri(srcUri, outUri)
+                }
+            }
+            val epubToTextSourceLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { srcUri ->
+                if (srcUri != null) {
+                    pendingEpubToTextSourceUri = srcUri
+                    val name = viewModel.resolveDisplayNameForUri(srcUri, "Book.epub")
+                    epubToTextSaveLauncher.launch(viewModel.defaultConvertedFileName(name, "txt"))
+                }
+            }
             val markdownPickerLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
             ) { uri: Uri? ->
@@ -278,6 +335,7 @@ class MainActivity : ComponentActivity() {
                                 subScreen = HomeSubScreen.HOME
                             }
                             val driveStoredFiles by viewModel.driveStoredFiles.collectAsState()
+                            val driveStorageQuota by viewModel.driveStorageQuota.collectAsState()
                             val isLoadingDriveFiles by viewModel.isLoadingDriveFiles.collectAsState()
                             val driveAutoSyncSettings by viewModel.driveAutoSyncSettings.collectAsState()
                             SettingsScreen(
@@ -285,6 +343,7 @@ class MainActivity : ComponentActivity() {
                                 selectedLanguageTag = appLanguageTag,
                                 driveAccountEmail = driveAccountEmail,
                                 driveStoredFiles = driveStoredFiles,
+                                driveStorageQuota = driveStorageQuota,
                                 isLoadingDriveFiles = isLoadingDriveFiles,
                                 driveAutoSyncSettings = driveAutoSyncSettings,
                                 onBack = { subScreen = HomeSubScreen.HOME },
@@ -305,6 +364,16 @@ class MainActivity : ComponentActivity() {
                                     imageEntries = emptyList()
                                     subScreen = HomeSubScreen.IMAGES_TO_PDF
                                 },
+                                onConvertPdfToText = {
+                                    pdfToTextSourceLauncher.launch(arrayOf("application/pdf"))
+                                },
+                                onConvertEpubToPdf = {
+                                    epubToPdfSourceLauncher.launch(arrayOf("application/epub+zip", "*/*"))
+                                },
+                                onConvertEpubToText = {
+                                    epubToTextSourceLauncher.launch(arrayOf("application/epub+zip", "*/*"))
+                                },
+                                isProcessing = isToolProcessing,
                                 onPickMarkdown = {
                                     markdownPickerLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*"))
                                 }

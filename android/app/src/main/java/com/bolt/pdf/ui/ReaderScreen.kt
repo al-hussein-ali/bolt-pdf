@@ -7,6 +7,8 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.view.OrientationEventListener
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -73,6 +75,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FitScreen
@@ -260,6 +263,7 @@ fun ReaderScreen(
     val favoriteUris by viewModel.favoriteUris.collectAsState()
     val isFavorite = progress.fileHash in favoriteHashes || progress.fileUri in favoriteUris
     val isSharingDocument by viewModel.isSharingDocument.collectAsState()
+    val isToolProcessing by viewModel.isToolProcessing.collectAsState()
     val totalPages = state.dimensions.size.coerceAtLeast(1)
     val initialPage = progress.lastPageIndex.toInt().coerceIn(0, totalPages - 1)
     val lazyListState = rememberLazyListState(
@@ -357,6 +361,13 @@ fun ReaderScreen(
     var initialRestored by remember(progress.fileHash) { mutableStateOf(false) }
     var fitFullWidthOnTablet by remember(progress.fileHash) { mutableStateOf(false) }
     var overflowExpanded by remember { mutableStateOf(false) }
+    val exportTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { outUri ->
+        if (outUri != null) {
+            viewModel.exportActivePdfToTextUri(outUri)
+        }
+    }
 
     var activeSelection by remember(progress.fileHash) { mutableStateOf<ActiveTextSelection?>(null) }
     var selectedExistingHighlight by remember(progress.fileHash) { mutableStateOf<HighlightRecord?>(null) }
@@ -1224,6 +1235,16 @@ fun ReaderScreen(
                                                 }
                                             }
                                         )
+                                        DropdownMenuItem(
+                                            text = { Text(strings.convertToText) },
+                                            leadingIcon = {
+                                                Icon(Icons.Default.Description, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                overflowExpanded = false
+                                                exportTxtLauncher.launch(viewModel.defaultTxtFileName(progress.displayName))
+                                            }
+                                        )
                                         if (isWideScreen) {
                                             DropdownMenuItem(
                                                 text = { Text(if (fitFullWidthOnTablet) strings.readableWidth else strings.fitFullWidth) },
@@ -1562,7 +1583,7 @@ fun ReaderScreen(
                 }
             }
 
-            if (isOpeningDocument || isSharingDocument) {
+            if (isOpeningDocument || isSharingDocument || isToolProcessing) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1580,7 +1601,11 @@ fun ReaderScreen(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
                             Text(
-                                text = if (isSharingDocument) "Preparing PDF to share..." else "Opening PDF...",
+                                text = when {
+                                    isToolProcessing -> strings.convertingToText
+                                    isSharingDocument -> "Preparing PDF to share..."
+                                    else -> "Opening PDF..."
+                                },
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
