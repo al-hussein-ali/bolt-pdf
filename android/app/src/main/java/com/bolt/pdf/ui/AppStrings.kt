@@ -310,6 +310,8 @@ data class AppStrings(
     val storageUsed: String,
     val storageRemaining: String,
     val storageTotal: String,
+    val htmlToPdf: String,
+    val htmlToPdfSubtitle: String,
 )
 
 fun appStringsFrom(context: Context): AppStrings = AppStrings(
@@ -556,6 +558,8 @@ fun appStringsFrom(context: Context): AppStrings = AppStrings(
     storageUsed = context.getString(R.string.storage_used),
     storageRemaining = context.getString(R.string.storage_remaining),
     storageTotal = context.getString(R.string.storage_total),
+    htmlToPdf = context.getString(R.string.html_to_pdf),
+    htmlToPdfSubtitle = context.getString(R.string.html_to_pdf_subtitle),
 )
 
 val LocalAppStrings = staticCompositionLocalOf<AppStrings> {

@@ -203,8 +203,9 @@ internal fun getVisualPageText(content: PageTextContent): VisualPageText {
     val validItems = content.chars.mapIndexedNotNull { idx, ch ->
         val r = ch.rect
         if (r.right > r.left && r.bottom > r.top) {
+            val cleanText = Normalizer.normalize(ch.text, Normalizer.Form.NFKC)
             RawItem(
-                text = ch.text,
+                text = cleanText,
                 rect = r,
                 charIndex = ch.charIndex.toInt(),
                 origIdx = idx,
@@ -261,13 +262,15 @@ internal fun getVisualPageText(content: PageTextContent): VisualPageText {
         } else {
             rawLineItems.sortedBy { it.midX }
         }
-        // Deduplicate faux-bold / double-drawn glyphs at overlapping coordinates
+        // Deduplicate faux-bold / double-drawn glyphs & duplicate combining marks
+        // (text is already NFKC-normalized so different Arabic Presentation Forms match).
         val deduped = ArrayList<RawItem>(ordered.size)
-        val xTolBase = medianH * 0.45f
-        val yTol = medianH * 0.45f
+        val xTolBase = medianH * 0.55f
+        val yTol = medianH * 0.55f
         for (item in ordered) {
             val itemW = (item.rect.right - item.rect.left).coerceAtLeast(0.001f)
-            val xTol = max(itemW, xTolBase) * 0.7f
+            val isMark = isCombiningMark(item.text)
+            val xTol = if (isMark) medianH * 0.9f else max(itemW, xTolBase) * 0.85f
             val isDuplicate = deduped.any { prev ->
                 prev.text == item.text &&
                     abs(prev.midX - item.midX) < xTol &&
@@ -372,7 +375,9 @@ private fun computeLineSpaceThreshold(lineChars: List<VisualChar>): Float {
         .filter { it > 0.001f }
         .sorted()
     val medianWidth = if (widths.isNotEmpty()) widths[widths.size / 2] else 0.01f
-    return (medianWidth * 0.28f).coerceAtLeast(0.0025f)
+    // Use a tighter threshold so Arabic/proportional inter-word gaps are reliably detected
+    // without merging adjacent words into a single selection or glued string.
+    return (medianWidth * 0.18f).coerceAtLeast(0.0012f)
 }
 
 private fun hasWordGapBetween(
@@ -527,6 +532,7 @@ private fun sanitizeCopiedText(raw: String): String {
     // standard logical Unicode characters so copied Arabic words stay properly connected.
     val normalized = Normalizer.normalize(raw, Normalizer.Form.NFKC)
     val sb = StringBuilder(normalized.length)
+    var lastMark: Char? = null
     for (ch in normalized) {
         when (ch) {
             '\u200B', '\u200E', '\u200F', '\uFEFF', '\u00AD' -> continue
@@ -535,15 +541,31 @@ private fun sanitizeCopiedText(raw: String): String {
                 val isMark = t == Character.NON_SPACING_MARK.toInt() ||
                     t == Character.COMBINING_SPACING_MARK.toInt() ||
                     t == Character.ENCLOSING_MARK.toInt()
-                // Drop accidental spaces immediately before a combining diacritic (haraka)
-                if (isMark && sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
-                    sb.deleteCharAt(sb.length - 1)
+                if (isMark) {
+                    // Drop accidental spaces immediately before a combining diacritic (haraka)
+                    if (sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
+                        sb.deleteCharAt(sb.length - 1)
+                    }
+                    // Drop duplicate consecutive identical marks (e.g. doubled shadda/fatha)
+                    if (ch == lastMark) continue
+                    lastMark = ch
+                } else {
+                    lastMark = null
                 }
                 sb.append(ch)
             }
         }
     }
-    return sb.toString()
+    // Collapse faux-bold / double-drawn Arabic letter+haraka pairs (e.g., "كلّلّ" -> "كلّ")
+    // where PDFium emits the base letter and its diacritic twice at slightly shifted coordinates.
+    var cleaned = sb.toString()
+    val doubledArabicMarkPair = Regex("([\\u0621-\\u064A])([\\u064B-\\u065F\\u0670]+)\\1\\2")
+    var prev: String
+    do {
+        prev = cleaned
+        cleaned = doubledArabicMarkPair.replace(cleaned, "$1$2")
+    } while (cleaned != prev)
+    return cleaned
 }
 
 internal fun extractPageLogicalText(content: PageTextContent): String {

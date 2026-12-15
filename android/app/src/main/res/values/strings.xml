@@ -315,6 +315,11 @@
     <string name="storage_used">Used</string>
     <string name="storage_remaining">Remaining</string>
     <string name="storage_total">Total</string>
+    <string name="html_to_pdf">HTML to PDF</string>
+    <string name="html_to_pdf_subtitle">Convert an HTML file into a readable PDF file</string>
+    <string name="msg_html_pdf_saved">Saved PDF from HTML successfully</string>
+    <string name="msg_html_empty">No readable content found in this HTML file</string>
+    <string name="msg_html_failed">Failed to convert HTML: %1$s</string>
     <string name="image_page_label">Image</string>
     <string name="inserted_page_label">Inserted</string>
     <string name="msg_pdf_edits_saved">PDF saved successfully</string>

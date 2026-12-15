@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -129,6 +130,7 @@ internal fun RecentFileCard(
     onEdit: () -> Unit,
     onMerge: () -> Unit,
     onSplit: () -> Unit,
+    onConvertToText: (() -> Unit)? = null,
     onDelete: () -> Unit,
 ) {
     val strings = LocalAppStrings.current
@@ -236,21 +238,31 @@ internal fun RecentFileCard(
                         shape = RoundedCornerShape(16.dp),
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
+                        // PDF Tools (filtered to actions applicable to this PDF)
+                        DropdownMenuItem(
+                            text = { Text(strings.editPdf) },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = { menuExpanded = false; onEdit() }
+                        )
+                        if (onConvertToText != null) {
+                            DropdownMenuItem(
+                                text = { Text(strings.convertToText) },
+                                leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
+                                onClick = { menuExpanded = false; onConvertToText() }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(strings.mergeWith) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = null) },
                             onClick = { menuExpanded = false; onMerge() }
                         )
                         DropdownMenuItem(
-                            text = { Text(strings.editPdf) },
-                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                            onClick = { menuExpanded = false; onEdit() }
-                        )
-                        DropdownMenuItem(
                             text = { Text(strings.splitPdf) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = null) },
                             onClick = { menuExpanded = false; onSplit() }
                         )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        // File Actions
                         DropdownMenuItem(
                             text = { Text(strings.rename) },
                             leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
@@ -294,6 +306,7 @@ internal fun DevicePdfCard(
     onEdit: () -> Unit,
     onMerge: () -> Unit,
     onSplit: () -> Unit,
+    onConvertToText: (() -> Unit)? = null,
     onDelete: () -> Unit,
     onUploadToDrive: (() -> Unit)? = null,
 ) {
@@ -390,21 +403,31 @@ internal fun DevicePdfCard(
                         shape = RoundedCornerShape(16.dp),
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
+                        // PDF Tools (filtered to actions applicable to this PDF)
+                        DropdownMenuItem(
+                            text = { Text(strings.editPdf) },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = { menuExpanded = false; onEdit() }
+                        )
+                        if (onConvertToText != null) {
+                            DropdownMenuItem(
+                                text = { Text(strings.convertToText) },
+                                leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
+                                onClick = { menuExpanded = false; onConvertToText() }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(strings.mergeWith) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.MergeType, contentDescription = null) },
                             onClick = { menuExpanded = false; onMerge() }
                         )
                         DropdownMenuItem(
-                            text = { Text(strings.editPdf) },
-                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                            onClick = { menuExpanded = false; onEdit() }
-                        )
-                        DropdownMenuItem(
                             text = { Text(strings.splitPdf) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = null) },
                             onClick = { menuExpanded = false; onSplit() }
                         )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        // File Actions
                         DropdownMenuItem(
                             text = { Text(strings.share) },
                             leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },

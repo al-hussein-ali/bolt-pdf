@@ -150,9 +150,10 @@ object DriveAutoSyncScheduler {
     }
 }
 
-private object DriveSyncNotificationHelper {
+internal object DriveSyncNotificationHelper {
     private const val CHANNEL_ID = "bolt_drive_sync"
-    private const val NOTIFICATION_ID = 4102
+    private const val PROGRESS_NOTIFICATION_ID = 4102
+    private const val DONE_NOTIFICATION_ID = 4103
 
     private fun canNotify(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -174,7 +175,7 @@ private object DriveSyncNotificationHelper {
                     "Google Drive Sync",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Shows progress while PDFs sync or upload in the background"
+                    description = "Shows progress and completion while PDFs sync or upload"
                     setShowBadge(false)
                 }
                 manager.createNotificationChannel(channel)
@@ -199,13 +200,29 @@ private object DriveSyncNotificationHelper {
             builder.setProgress(0, 0, true)
         }
         runCatching {
-            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, builder.build())
+            NotificationManagerCompat.from(context).notify(PROGRESS_NOTIFICATION_ID, builder.build())
+        }
+    }
+
+    fun showComplete(context: Context, title: String, content: String) {
+        dismiss(context)
+        if (!canNotify(context)) return
+        ensureChannel(context)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setContentTitle(title)
+            .setContentText(content)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+        runCatching {
+            NotificationManagerCompat.from(context).notify(DONE_NOTIFICATION_ID, builder.build())
         }
     }
 
     fun dismiss(context: Context) {
         runCatching {
-            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+            NotificationManagerCompat.from(context).cancel(PROGRESS_NOTIFICATION_ID)
         }
     }
 }
@@ -243,6 +260,8 @@ class DriveAutoSyncWorker(
 
             val localRows = engine.getRecentFiles(200u)
             val localByHash = localRows.associateBy { it.fileHash }
+            var uploadedCount = 0
+            var downloadedCount = 0
 
             // 1. Always upload/push BEFORE fetching so newer local progress is never overwritten
             if (settings.autoUploadEnabled && localRows.isNotEmpty()) {
@@ -270,7 +289,7 @@ class DriveAutoSyncWorker(
                                     fileHash = row.fileHash,
                                     displayName = row.displayName,
                                     localFile = resolvedFile
-                                )
+                                ).also { uploadedCount++ }
                             } ?: return@forEachIndexed
 
                         if (!settings.keepOldVersions) {
@@ -345,6 +364,7 @@ class DriveAutoSyncWorker(
                                 fileHash = remote.fileHash
                             )
                         }.getOrNull() ?: return@forEachIndexed
+                        downloadedCount++
 
                         val rotation = runCatching {
                             PageRotation.valueOf(remote.manualRotation)
@@ -384,6 +404,17 @@ class DriveAutoSyncWorker(
                         )
                     }
                 }
+            }
+            if (uploadedCount > 0 || downloadedCount > 0) {
+                val summary = buildList {
+                    if (uploadedCount > 0) add("$uploadedCount uploaded")
+                    if (downloadedCount > 0) add("$downloadedCount downloaded")
+                }.joinToString(", ")
+                DriveSyncNotificationHelper.showComplete(
+                    context = applicationContext,
+                    title = "Google Drive Sync Complete",
+                    content = summary
+                )
             }
             Result.success()
         } catch (_: DriveAuthResolutionException) {

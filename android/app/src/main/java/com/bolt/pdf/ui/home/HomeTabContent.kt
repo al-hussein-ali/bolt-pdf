@@ -64,6 +64,7 @@ internal fun RecentTabContent(
     onEdit: (ReadingProgress) -> Unit,
     onMerge: (ReadingProgress) -> Unit,
     onSplit: (ReadingProgress) -> Unit,
+    onConvertToText: ((ReadingProgress) -> Unit)? = null,
     onDelete: (ReadingProgress) -> Unit,
 ) {
     val strings = LocalAppStrings.current
@@ -114,6 +115,7 @@ internal fun RecentTabContent(
                         onEdit = { onEdit(item) },
                         onMerge = { onMerge(item) },
                         onSplit = { onSplit(item) },
+                        onConvertToText = onConvertToText?.let { cb -> { cb(item) } },
                         onDelete = { onDelete(item) }
                     )
                 }
@@ -142,11 +144,13 @@ internal fun FavoritesTabContent(
     onEditRecent: (ReadingProgress) -> Unit,
     onMergeRecent: (ReadingProgress) -> Unit,
     onSplitRecent: (ReadingProgress) -> Unit,
+    onConvertRecentToText: ((ReadingProgress) -> Unit)? = null,
     onDeleteRecent: (ReadingProgress) -> Unit,
     onShareDevice: (DevicePdfItem) -> Unit,
     onEditDevice: (DevicePdfItem) -> Unit,
     onMergeDevice: (DevicePdfItem) -> Unit,
     onSplitDevice: (DevicePdfItem) -> Unit,
+    onConvertDeviceToText: ((DevicePdfItem) -> Unit)? = null,
     onDeleteDevice: (DevicePdfItem) -> Unit,
 ) {
     val strings = LocalAppStrings.current
@@ -188,6 +192,7 @@ internal fun FavoritesTabContent(
                 onEdit = { onEditRecent(item) },
                 onMerge = { onMergeRecent(item) },
                 onSplit = { onSplitRecent(item) },
+                onConvertToText = onConvertRecentToText?.let { cb -> { cb(item) } },
                 onDelete = { onDeleteRecent(item) }
             )
         }
@@ -204,6 +209,7 @@ internal fun FavoritesTabContent(
                 onEdit = { onEditDevice(item) },
                 onMerge = { onMergeDevice(item) },
                 onSplit = { onSplitDevice(item) },
+                onConvertToText = onConvertDeviceToText?.let { cb -> { cb(item) } },
                 onDelete = { onDeleteDevice(item) }
             )
         }
@@ -230,6 +236,7 @@ internal fun DevicePdfsTabContent(
     onEdit: (DevicePdfItem) -> Unit,
     onMerge: (DevicePdfItem) -> Unit,
     onSplit: (DevicePdfItem) -> Unit,
+    onConvertToText: ((DevicePdfItem) -> Unit)? = null,
     onDelete: (DevicePdfItem) -> Unit,
     onUploadToDrive: (DevicePdfItem) -> Unit,
 ) {
@@ -353,6 +360,7 @@ internal fun DevicePdfsTabContent(
                         onEdit = { onEdit(item) },
                         onMerge = { onMerge(item) },
                         onSplit = { onSplit(item) },
+                        onConvertToText = onConvertToText?.let { cb -> { cb(item) } },
                         onDelete = { onDelete(item) },
                         onUploadToDrive = if (driveAccountEmail != null && !isSyncingDrive) {
                             { onUploadToDrive(item) }

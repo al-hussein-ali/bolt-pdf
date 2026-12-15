@@ -29,6 +29,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.bolt.pdf.ui.DriveStorageScreen
 import com.bolt.pdf.ui.HomeScreen
 import com.bolt.pdf.ui.ImageToPdfEntry
 import com.bolt.pdf.ui.ImagesToPdfScreen
@@ -53,6 +54,7 @@ import java.util.UUID
 private enum class HomeSubScreen {
     HOME,
     SETTINGS,
+    DRIVE_STORAGE,
     MERGE,
     IMAGES_TO_PDF
 }
@@ -161,6 +163,25 @@ class MainActivity : ComponentActivity() {
                     pendingEpubToTextSourceUri = srcUri
                     val name = viewModel.resolveDisplayNameForUri(srcUri, "Book.epub")
                     epubToTextSaveLauncher.launch(viewModel.defaultConvertedFileName(name, "txt"))
+                }
+            }
+            var pendingHtmlToPdfSourceUri by remember { mutableStateOf<Uri?>(null) }
+            val htmlToPdfSaveLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/pdf")
+            ) { outUri ->
+                val srcUri = pendingHtmlToPdfSourceUri
+                pendingHtmlToPdfSourceUri = null
+                if (srcUri != null && outUri != null) {
+                    viewModel.convertHtmlUriToPdfUri(srcUri, outUri)
+                }
+            }
+            val htmlToPdfSourceLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { srcUri ->
+                if (srcUri != null) {
+                    pendingHtmlToPdfSourceUri = srcUri
+                    val name = viewModel.resolveDisplayNameForUri(srcUri, "Document.html")
+                    htmlToPdfSaveLauncher.launch(viewModel.defaultConvertedFileName(name, "pdf"))
                 }
             }
             val markdownPickerLauncher = rememberLauncherForActivityResult(
@@ -355,6 +376,7 @@ class MainActivity : ComponentActivity() {
                                 onDisconnectGoogleAccount = { viewModel.signOutGoogleDrive() },
                                 onLoadDriveStoredFiles = { viewModel.loadDriveStoredFiles() },
                                 onDeleteDriveStoredFile = { file -> viewModel.deleteDriveStoredFile(file) },
+                                onOpenDriveStorage = { subScreen = HomeSubScreen.DRIVE_STORAGE },
                                 onUpdateAutoSyncSettings = { transform -> viewModel.updateDriveAutoSyncSettings(transform) },
                                 onOpenMergePdfs = {
                                     mergeEntries = emptyList()
@@ -373,10 +395,30 @@ class MainActivity : ComponentActivity() {
                                 onConvertEpubToText = {
                                     epubToTextSourceLauncher.launch(arrayOf("application/epub+zip", "*/*"))
                                 },
+                                onConvertHtmlToPdf = {
+                                    htmlToPdfSourceLauncher.launch(arrayOf("text/html", "*/*"))
+                                },
                                 isProcessing = isToolProcessing,
                                 onPickMarkdown = {
                                     markdownPickerLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*"))
                                 }
+                            )
+                        }
+
+                        subScreen == HomeSubScreen.DRIVE_STORAGE -> {
+                            BackHandler {
+                                subScreen = HomeSubScreen.SETTINGS
+                            }
+                            val driveStoredFiles by viewModel.driveStoredFiles.collectAsState()
+                            val driveStorageQuota by viewModel.driveStorageQuota.collectAsState()
+                            val isLoadingDriveFiles by viewModel.isLoadingDriveFiles.collectAsState()
+                            DriveStorageScreen(
+                                files = driveStoredFiles,
+                                quota = driveStorageQuota,
+                                isLoading = isLoadingDriveFiles,
+                                onBack = { subScreen = HomeSubScreen.SETTINGS },
+                                onRefresh = { viewModel.loadDriveStoredFiles() },
+                                onDeleteFile = { file -> viewModel.deleteDriveStoredFile(file) }
                             )
                         }
 
@@ -591,7 +633,41 @@ class MainActivity : ComponentActivity() {
                                 onUploadDevicePdfsToDrive = { items -> viewModel.uploadDevicePdfsToDrive(items) },
                                 onSyncWithDrive = { viewModel.syncWithGoogleDrive() },
                                 onResolveDriveConflicts = { choices -> viewModel.resolveDriveConflicts(choices) },
-                                onDismissDriveConflicts = { viewModel.dismissDriveConflicts() }
+                                onDismissDriveConflicts = { viewModel.dismissDriveConflicts() },
+                                onConvertRecentToText = { item ->
+                                    val srcUri = runCatching { Uri.parse(item.fileUri) }.getOrNull()
+                                    if (srcUri != null) {
+                                        pendingPdfToTextSourceUri = srcUri
+                                        pdfToTextSaveLauncher.launch(viewModel.defaultTxtFileName(item.displayName))
+                                    }
+                                },
+                                onConvertDevicePdfToText = { item ->
+                                    pendingPdfToTextSourceUri = item.uri
+                                    pdfToTextSaveLauncher.launch(viewModel.defaultTxtFileName(item.displayName))
+                                },
+                                onOpenMergePdfs = {
+                                    mergeEntries = emptyList()
+                                    subScreen = HomeSubScreen.MERGE
+                                },
+                                onOpenImagesToPdf = {
+                                    imageEntries = emptyList()
+                                    subScreen = HomeSubScreen.IMAGES_TO_PDF
+                                },
+                                onConvertPdfToText = {
+                                    pdfToTextSourceLauncher.launch(arrayOf("application/pdf"))
+                                },
+                                onConvertEpubToPdf = {
+                                    epubToPdfSourceLauncher.launch(arrayOf("application/epub+zip", "*/*"))
+                                },
+                                onConvertEpubToText = {
+                                    epubToTextSourceLauncher.launch(arrayOf("application/epub+zip", "*/*"))
+                                },
+                                onConvertHtmlToPdf = {
+                                    htmlToPdfSourceLauncher.launch(arrayOf("text/html", "*/*"))
+                                },
+                                onPickMarkdown = {
+                                    markdownPickerLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*"))
+                                }
                             )
 
                             val activeSplit = splitTarget

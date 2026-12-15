@@ -80,9 +80,31 @@ object EpubConverter {
         return true
     }
 
+    fun convertHtmlToPdf(htmlFile: File, outputStream: OutputStream): Boolean {
+        val rawHtml = htmlFile.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val title = Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
+            .find(rawHtml)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_COMPACT).toString().trim() }
+            ?.takeIf { it.isNotEmpty() }
+        val text = htmlToCleanText(rawHtml)
+        if (text.isBlank()) return false
+        return writeChaptersToPdf(title = title, chapters = listOf(text), outputStream = outputStream)
+    }
+
     fun convertEpubToPdf(epubFile: File, outputStream: OutputStream): Boolean {
         val parsed = parseEpub(epubFile)
         if (parsed.chapters.isEmpty()) return false
+        return writeChaptersToPdf(title = parsed.title, chapters = parsed.chapters, outputStream = outputStream)
+    }
+
+    private fun writeChaptersToPdf(
+        title: String?,
+        chapters: List<String>,
+        outputStream: OutputStream
+    ): Boolean {
+        if (chapters.isEmpty()) return false
 
         val contentWidth = (A4_WIDTH_PT - MARGIN_H_PT * 2f).toInt().coerceAtLeast(100)
         val maxY = A4_HEIGHT_PT - MARGIN_V_PT
@@ -152,11 +174,11 @@ object EpubConverter {
                 cursorY += spacingAfter
             }
 
-            parsed.title?.takeIf { it.isNotBlank() }?.let { t ->
+            title?.takeIf { it.isNotBlank() }?.let { t ->
                 drawParagraph(t, titlePaint, spacingAfter = 18f)
             }
 
-            parsed.chapters.forEachIndexed { chapterIdx, chapterText ->
+            chapters.forEachIndexed { chapterIdx, chapterText ->
                 if (chapterIdx > 0 && cursorY > MARGIN_V_PT + 20f) {
                     newPage()
                 }
@@ -260,16 +282,24 @@ object EpubConverter {
     }
 
     private fun htmlToCleanText(rawHtml: String): String {
-        // Strip <head>, <script>, and <style> blocks so CSS/metadata never leak into the text
+        // Strip <head>, <script>, and <style> blocks so CSS/metadata never leak into the text,
+        // and ensure block/table boundaries emit explicit whitespace/newlines so words never glue together.
         val bodyOnly = rawHtml
             .replace(Regex("<head[^>]*>[\\s\\S]*?</head>", RegexOption.IGNORE_CASE), "")
             .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), "")
             .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("</(p|div|li|h[1-6]|blockquote|tr|section|article)>", RegexOption.IGNORE_CASE), "</$1>\n\n")
+            .replace(Regex("</(td|th)>", RegexOption.IGNORE_CASE), "</$1> ")
         val spanned = Html.fromHtml(bodyOnly, Html.FROM_HTML_MODE_COMPACT)
         return spanned.toString()
             .replace('\u00A0', ' ')
+            .replace('\u200B', ' ')
+            .replace('\uFEFF', ' ')
             .replace('\uFFFC', ' ') // object replacement char for stripped <img> tags
+            .replace(Regex("[ \\t]{2,}"), " ")
             .replace(Regex("[ \\t]+\\n"), "\n")
+            .replace(Regex("\\n[ \\t]+"), "\n")
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
     }

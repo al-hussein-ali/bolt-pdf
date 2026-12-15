@@ -92,12 +92,14 @@ fun SettingsScreen(
     onDisconnectGoogleAccount: () -> Unit,
     onLoadDriveStoredFiles: () -> Unit,
     onDeleteDriveStoredFile: (DriveStoredFile) -> Unit,
+    onOpenDriveStorage: (() -> Unit)? = null,
     onUpdateAutoSyncSettings: ((DriveAutoSyncSettings) -> DriveAutoSyncSettings) -> Unit,
     onOpenMergePdfs: () -> Unit,
     onOpenImagesToPdf: () -> Unit,
     onConvertPdfToText: () -> Unit = {},
     onConvertEpubToPdf: () -> Unit = {},
     onConvertEpubToText: () -> Unit = {},
+    onConvertHtmlToPdf: () -> Unit = {},
     isProcessing: Boolean = false,
     onPickMarkdown: () -> Unit,
 ) {
@@ -246,6 +248,13 @@ fun SettingsScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ToolRow(
                     icon = Icons.Default.Description,
+                    title = strings.htmlToPdf,
+                    subtitle = strings.htmlToPdfSubtitle,
+                    onClick = onConvertHtmlToPdf
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ToolRow(
+                    icon = Icons.Default.Description,
                     title = strings.openMarkdown,
                     subtitle = strings.openMarkdownSubtitle,
                     onClick = onPickMarkdown
@@ -374,7 +383,11 @@ fun SettingsScreen(
                         subtitle = strings.manageDriveStorageSubtitle,
                         onClick = {
                             onLoadDriveStoredFiles()
-                            showDriveStorageDialog = true
+                            if (onOpenDriveStorage != null) {
+                                onOpenDriveStorage()
+                            } else {
+                                showDriveStorageDialog = true
+                            }
                         }
                     )
                 }
@@ -447,6 +460,329 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DriveStorageScreen(
+    files: List<DriveStoredFile>,
+    quota: DriveStorageQuota?,
+    isLoading: Boolean,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onDeleteFile: (DriveStoredFile) -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    var pendingDelete by remember { mutableStateOf<DriveStoredFile?>(null) }
+    val appUsedBytes = remember(files) { files.sumOf { it.sizeBytes.coerceAtLeast(0L) } }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = strings.driveStorageTitle,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back)
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onRefresh, enabled = !isLoading) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(MaterialTheme.colorScheme.background),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (quota != null && quota.limitBytes > 0L) {
+                item(key = "quota_card") {
+                    val usedFraction = (quota.usedBytes.toFloat() / quota.limitBytes.toFloat()).coerceIn(0f, 1f)
+                    val isNearFull = usedFraction >= 0.85f
+                    val percentUsed = usedFraction * 100f
+                    val percentLabel = if (percentUsed > 0f && percentUsed < 0.1f) {
+                        "<0.1%"
+                    } else {
+                        String.format(java.util.Locale.US, "%.1f%%", percentUsed)
+                    }
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                Column {
+                                    Text(
+                                        text = formatDriveSize(quota.usedBytes),
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isNearFull) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${strings.storageUsed} • $percentLabel",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = formatDriveSize(quota.limitBytes),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = strings.storageTotal,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            LinearProgressIndicator(
+                                progress = { usedFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(999.dp)),
+                                color = if (isNearFull) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                DriveStatTile(
+                                    label = strings.storageUsed,
+                                    value = formatDriveSize(quota.usedBytes),
+                                    valueColor = if (isNearFull) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DriveStatTile(
+                                    label = strings.storageRemaining,
+                                    value = formatDriveSize(quota.remainingBytes),
+                                    valueColor = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DriveStatTile(
+                                    label = strings.storageTotal,
+                                    value = formatDriveSize(quota.limitBytes),
+                                    valueColor = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "files_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = strings.driveStorageSummary(files.size, formatDriveSize(appUsedBytes)),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (isLoading && files.isNotEmpty()) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    }
+                }
+            }
+
+            if (isLoading && files.isEmpty()) {
+                item(key = "loading") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+                    }
+                }
+            } else if (files.isEmpty()) {
+                item(key = "empty") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 40.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudQueue,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = strings.driveNoFiles,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(files, key = { it.id }) { file ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                modifier = Modifier.size(42.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Description,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = file.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = formatDriveSize(file.sizeBytes),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { pendingDelete = file },
+                                enabled = !isLoading
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = strings.delete,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(strings.driveDeleteConfirmTitle, fontWeight = FontWeight.Bold) },
+            text = { Text(strings.driveDeleteConfirmMessage(target.name)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        onDeleteFile(target)
+                    }
+                ) {
+                    Text(strings.delete, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DriveStatTile(
+    label: String,
+    value: String,
+    valueColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = valueColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -670,7 +1006,9 @@ private fun formatDriveSize(bytes: Long): String {
     val mb = kb / 1024.0
     if (mb < 1024.0) return String.format(java.util.Locale.US, "%.1f MB", mb)
     val gb = mb / 1024.0
-    return String.format(java.util.Locale.US, "%.2f GB", gb)
+    if (gb < 1024.0) return String.format(java.util.Locale.US, "%.2f GB", gb)
+    val tb = gb / 1024.0
+    return String.format(java.util.Locale.US, "%.2f TB", tb)
 }
 
 @Composable

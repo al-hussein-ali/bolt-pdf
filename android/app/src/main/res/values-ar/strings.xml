@@ -313,6 +313,11 @@
     <string name="storage_used">المستخدمة</string>
     <string name="storage_remaining">المتبقية</string>
     <string name="storage_total">الإجمالية</string>
+    <string name="html_to_pdf">تحويل HTML إلى PDF</string>
+    <string name="html_to_pdf_subtitle">تحويل ملف HTML إلى ملف PDF قابل للقراءة</string>
+    <string name="msg_html_pdf_saved">تم حفظ ملف PDF من HTML بنجاح</string>
+    <string name="msg_html_empty">لم يتم العثور على محتوى قابل للقراءة في ملف HTML</string>
+    <string name="msg_html_failed">فشل تحويل HTML: %1$s</string>
     <string name="image_page_label">صورة</string>
     <string name="inserted_page_label">مُدرجة</string>
     <string name="msg_pdf_edits_saved">تم حفظ ملف PDF بنجاح</string>

@@ -10,23 +10,40 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,7 +51,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -104,6 +123,8 @@ fun HomeScreen(
     onSplitRecent: (ReadingProgress) -> Unit,
     onMergeDevicePdf: (DevicePdfItem) -> Unit,
     onSplitDevicePdf: (DevicePdfItem) -> Unit,
+    onConvertRecentToText: ((ReadingProgress) -> Unit)? = null,
+    onConvertDevicePdfToText: ((DevicePdfItem) -> Unit)? = null,
     onRemoveRecent: (String) -> Unit,
     onSetFavoritesBatch: (List<ReadingProgress>, List<DevicePdfItem>, Boolean) -> Unit,
     onRemoveRecentFiles: (List<String>) -> Unit,
@@ -118,12 +139,20 @@ fun HomeScreen(
     onSyncWithDrive: () -> Unit,
     onResolveDriveConflicts: (Map<String, ConflictResolutionChoice>) -> Unit,
     onDismissDriveConflicts: () -> Unit,
+    onOpenMergePdfs: () -> Unit = {},
+    onOpenImagesToPdf: () -> Unit = {},
+    onConvertPdfToText: () -> Unit = {},
+    onConvertEpubToPdf: () -> Unit = {},
+    onConvertEpubToText: () -> Unit = {},
+    onConvertHtmlToPdf: () -> Unit = {},
+    onPickMarkdown: () -> Unit = {},
 ) {
     val strings = LocalAppStrings.current
     val hapticFeedback = LocalHapticFeedback.current
     val context = LocalContext.current
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var showToolsSheet by remember { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<ReadingProgress?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -339,14 +368,27 @@ fun HomeScreen(
             }
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = onPickFile,
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = RoundedCornerShape(16.dp),
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text(strings.openPdf, fontWeight = FontWeight.SemiBold) }
-            )
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SmallFloatingActionButton(
+                    onClick = { showToolsSheet = true },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.Build, contentDescription = strings.tools)
+                }
+                ExtendedFloatingActionButton(
+                    onClick = onPickFile,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = RoundedCornerShape(16.dp),
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = { Text(strings.openPdf, fontWeight = FontWeight.SemiBold) }
+                )
+            }
         }
     ) { innerPadding ->
         Box(
@@ -403,6 +445,7 @@ fun HomeScreen(
                         onEdit = onEditRecent,
                         onMerge = onMergeRecent,
                         onSplit = onSplitRecent,
+                        onConvertToText = onConvertRecentToText,
                         onDelete = { onRemoveRecent(it.fileHash) }
                     )
 
@@ -445,11 +488,13 @@ fun HomeScreen(
                         onEditRecent = onEditRecent,
                         onMergeRecent = onMergeRecent,
                         onSplitRecent = onSplitRecent,
+                        onConvertRecentToText = onConvertRecentToText,
                         onDeleteRecent = { onRemoveRecent(it.fileHash) },
                         onShareDevice = onShareDevicePdf,
                         onEditDevice = onEditDevicePdf,
                         onMergeDevice = onMergeDevicePdf,
                         onSplitDevice = onSplitDevicePdf,
+                        onConvertDeviceToText = onConvertDevicePdfToText,
                         onDeleteDevice = { singleDeleteDeviceTarget = it }
                     )
 
@@ -482,6 +527,7 @@ fun HomeScreen(
                         onEdit = onEditDevicePdf,
                         onMerge = onMergeDevicePdf,
                         onSplit = onSplitDevicePdf,
+                        onConvertToText = onConvertDevicePdfToText,
                         onDelete = { singleDeleteDeviceTarget = it },
                         onUploadToDrive = { onUploadDevicePdfsToDrive(listOf(it)) }
                     )
@@ -534,6 +580,122 @@ fun HomeScreen(
                     onDeleteDevicePdfs(listOf(target))
                 },
                 onDismiss = { singleDeleteDeviceTarget = null }
+            )
+        }
+
+        if (showToolsSheet) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showToolsSheet = false },
+                sheetState = sheetState,
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = strings.tools,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(bottom = 10.dp)
+                    )
+                    HomeToolSheetRow(
+                        icon = Icons.AutoMirrored.Filled.MergeType,
+                        title = strings.mergePdfs,
+                        subtitle = strings.mergePdfsSubtitle,
+                        onClick = { showToolsSheet = false; onOpenMergePdfs() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    HomeToolSheetRow(
+                        icon = Icons.Default.Image,
+                        title = strings.imagesToPdf,
+                        subtitle = strings.imagesToPdfSubtitle,
+                        onClick = { showToolsSheet = false; onOpenImagesToPdf() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    HomeToolSheetRow(
+                        icon = Icons.Default.Description,
+                        title = strings.pdfToText,
+                        subtitle = strings.pdfToTextSubtitle,
+                        onClick = { showToolsSheet = false; onConvertPdfToText() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    HomeToolSheetRow(
+                        icon = Icons.Default.Description,
+                        title = strings.epubToPdf,
+                        subtitle = strings.epubToPdfSubtitle,
+                        onClick = { showToolsSheet = false; onConvertEpubToPdf() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    HomeToolSheetRow(
+                        icon = Icons.Default.Description,
+                        title = strings.epubToText,
+                        subtitle = strings.epubToTextSubtitle,
+                        onClick = { showToolsSheet = false; onConvertEpubToText() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    HomeToolSheetRow(
+                        icon = Icons.Default.Description,
+                        title = strings.htmlToPdf,
+                        subtitle = strings.htmlToPdfSubtitle,
+                        onClick = { showToolsSheet = false; onConvertHtmlToPdf() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    HomeToolSheetRow(
+                        icon = Icons.Default.Description,
+                        title = strings.openMarkdown,
+                        subtitle = strings.openMarkdownSubtitle,
+                        onClick = { showToolsSheet = false; onPickMarkdown() }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeToolSheetRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+            modifier = Modifier.size(40.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

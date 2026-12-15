@@ -1927,6 +1927,35 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun convertHtmlUriToPdfUri(
+        sourceUri: Uri,
+        outputUri: Uri,
+        onComplete: (Boolean) -> Unit = {},
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isToolProcessing.value = true
+            var tempFile: File? = null
+            try {
+                val resolved = resolveToReadableTempFile(sourceUri, null, "html_to_pdf", ".html")
+                    ?: throw IllegalStateException(str(R.string.msg_invalid_pdf_source))
+                if (resolved.second) tempFile = resolved.first
+                val stream = appContext.contentResolver.openOutputStream(outputUri)
+                    ?: throw IllegalStateException(str(R.string.msg_unable_to_write_destination))
+                val wrotePdf = stream.use { EpubConverter.convertHtmlToPdf(resolved.first, it) }
+                _snackbarMessages.tryEmit(
+                    if (wrotePdf) str(R.string.msg_html_pdf_saved) else str(R.string.msg_html_empty)
+                )
+                withContext(Dispatchers.Main) { onComplete(wrotePdf) }
+            } catch (e: Exception) {
+                _snackbarMessages.tryEmit(str(R.string.msg_html_failed, e.message ?: unknownErrorText()))
+                withContext(Dispatchers.Main) { onComplete(false) }
+            } finally {
+                tempFile?.delete()
+                _isToolProcessing.value = false
+            }
+        }
+    }
+
     fun exportActivePdfToTextUri(
         outputUri: Uri,
         onComplete: (Boolean) -> Unit = {},
@@ -2732,8 +2761,15 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
             var skippedCount = 0
             val conflicts = mutableListOf<DriveSyncConflict>()
 
-            for (candidate in candidates) {
+            candidates.forEachIndexed { idx, candidate ->
                 val item = candidate.progress
+                DriveSyncNotificationHelper.showProgress(
+                    context = appContext,
+                    title = "Uploading to Google Drive",
+                    content = "${item.displayName} (${idx + 1}/${candidates.size})",
+                    progress = idx,
+                    max = candidates.size
+                )
                 val alreadyInManifest = manifestMap[item.fileHash]
                 val driveFileId = candidate.existingDriveId
                     ?: driveSyncManager.ensurePdfUploaded(
@@ -2787,7 +2823,13 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 str(R.string.msg_synced_metadata_drive, skippedCount)
             }
             _snackbarMessages.tryEmit(summary)
+            DriveSyncNotificationHelper.showComplete(
+                context = appContext,
+                title = "Google Drive Upload Complete",
+                content = summary
+            )
         } finally {
+            DriveSyncNotificationHelper.dismiss(appContext)
             candidates.forEach { if (it.isTemp) it.file.delete() }
         }
     }
@@ -2829,6 +2871,11 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 var linkedLocalCount = 0
                 val conflicts = mutableListOf<DriveSyncConflict>()
 
+                DriveSyncNotificationHelper.showProgress(
+                    context = appContext,
+                    title = "Syncing with Google Drive",
+                    content = "Checking ${remoteItems.size} file(s)…"
+                )
                 for (remote in remoteItems) {
                     val existingRecent = localRecentsByHash[remote.fileHash]
                     if (existingRecent != null) {
@@ -2952,6 +2999,11 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                     else -> str(R.string.msg_already_up_to_date)
                 }
                 _snackbarMessages.tryEmit(summary)
+                DriveSyncNotificationHelper.showComplete(
+                    context = appContext,
+                    title = "Google Drive Sync Complete",
+                    content = summary
+                )
             } catch (authEx: DriveAuthResolutionException) {
                 pendingDriveRetryAction = { syncWithGoogleDrive() }
                 _driveAuthPendingIntent.tryEmit(authEx.pendingIntent)
@@ -2960,6 +3012,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                     str(R.string.msg_sync_failed, e.message ?: unknownErrorText())
                 )
             } finally {
+                DriveSyncNotificationHelper.dismiss(appContext)
                 _isSyncingDrive.value = false
             }
         }
