@@ -109,13 +109,16 @@ class MainActivity : ComponentActivity() {
             }
 
             var pendingPdfToTextSourceUri by remember { mutableStateOf<Uri?>(null) }
+            var pendingPdfToTextFallbackPath by remember { mutableStateOf<String?>(null) }
             val pdfToTextSaveLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.CreateDocument("text/plain")
             ) { outUri ->
                 val srcUri = pendingPdfToTextSourceUri
+                val fbPath = pendingPdfToTextFallbackPath
                 pendingPdfToTextSourceUri = null
+                pendingPdfToTextFallbackPath = null
                 if (srcUri != null && outUri != null) {
-                    viewModel.convertPdfUriToTextUri(srcUri, outUri)
+                    viewModel.convertPdfUriToTextUri(srcUri, outUri, fallbackCachePath = fbPath)
                 }
             }
             val pdfToTextSourceLauncher = rememberLauncherForActivityResult(
@@ -123,6 +126,7 @@ class MainActivity : ComponentActivity() {
             ) { srcUri ->
                 if (srcUri != null) {
                     pendingPdfToTextSourceUri = srcUri
+                    pendingPdfToTextFallbackPath = null
                     val name = viewModel.resolveDisplayNameForUri(srcUri, "Document.pdf")
                     pdfToTextSaveLauncher.launch(viewModel.defaultTxtFileName(name))
                 }
@@ -638,11 +642,13 @@ class MainActivity : ComponentActivity() {
                                     val srcUri = runCatching { Uri.parse(item.fileUri) }.getOrNull()
                                     if (srcUri != null) {
                                         pendingPdfToTextSourceUri = srcUri
+                                        pendingPdfToTextFallbackPath = item.fallbackCachePath
                                         pdfToTextSaveLauncher.launch(viewModel.defaultTxtFileName(item.displayName))
                                     }
                                 },
                                 onConvertDevicePdfToText = { item ->
                                     pendingPdfToTextSourceUri = item.uri
+                                    pendingPdfToTextFallbackPath = null
                                     pdfToTextSaveLauncher.launch(viewModel.defaultTxtFileName(item.displayName))
                                 },
                                 onOpenMergePdfs = {

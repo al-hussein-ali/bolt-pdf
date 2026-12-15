@@ -526,6 +526,8 @@ internal fun isStrongLtrChar(text: String): Boolean {
     return false
 }
 
+private val DOUBLED_ARABIC_MARK_PAIR_REGEX = Regex("([\\u0621-\\u064A])([\\u064B-\\u065F\\u0670]+)\\1\\2")
+
 private fun sanitizeCopiedText(raw: String): String {
     if (raw.isEmpty()) return raw
     // Convert Arabic Presentation Forms (A/B) and ligatures (e.g., Lam-Alef, fi, fl) into
@@ -559,23 +561,29 @@ private fun sanitizeCopiedText(raw: String): String {
     // Collapse faux-bold / double-drawn Arabic letter+haraka pairs (e.g., "كلّلّ" -> "كلّ")
     // where PDFium emits the base letter and its diacritic twice at slightly shifted coordinates.
     var cleaned = sb.toString()
-    val doubledArabicMarkPair = Regex("([\\u0621-\\u064A])([\\u064B-\\u065F\\u0670]+)\\1\\2")
     var prev: String
     do {
         prev = cleaned
-        cleaned = doubledArabicMarkPair.replace(cleaned, "$1$2")
+        cleaned = DOUBLED_ARABIC_MARK_PAIR_REGEX.replace(cleaned, "$1$2")
     } while (cleaned != prev)
     return cleaned
 }
 
 internal fun extractPageLogicalText(content: PageTextContent): String {
     val vChars = getVisualPageText(content).chars
-    if (vChars.isEmpty()) return ""
-    return vChars
+    if (vChars.isEmpty()) {
+        return sanitizeCopiedText(content.fullText).trim()
+    }
+    val reconstructed = vChars
         .groupBy { it.lineIdx }
         .values
         .joinToString("\n") { lineChars -> buildLogicalLineText(lineChars) }
         .trimEnd()
+    return if (reconstructed.isNotBlank()) {
+        reconstructed
+    } else {
+        sanitizeCopiedText(content.fullText).trim()
+    }
 }
 
 internal fun buildLogicalLineText(lineChars: List<VisualChar>): String {

@@ -184,7 +184,6 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
             return (value.allocationByteCount / 1024).coerceAtLeast(1)
         }
     }
-    private val inFlightBaseRenders = ConcurrentHashMap<String, Deferred<Bitmap?>>()
     private val activeVisibleRenders = AtomicInteger(0)
     private val pdfRenderMutex = Mutex()
     private var prefetchJob: Job? = null
@@ -626,29 +625,6 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
     private val pageTextCache = object : LinkedHashMap<String, PageTextContent>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PageTextContent>?): Boolean {
             return size > 16
-        }
-    }
-
-    private val bitmapPool = ArrayDeque<Bitmap>()
-    private val bitmapPoolLock = Any()
-
-    private fun acquireBitmap(width: Int, height: Int): Bitmap {
-        synchronized(bitmapPoolLock) {
-            val idx = bitmapPool.indexOfFirst { !it.isRecycled && it.isMutable && it.width == width && it.height == height }
-            if (idx >= 0) {
-                return bitmapPool.removeAt(idx)
-            }
-        }
-        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    }
-
-    fun releaseBitmapToPool(bitmap: Bitmap?) {
-        if (bitmap == null || bitmap.isRecycled || !bitmap.isMutable) return
-        synchronized(bitmapPoolLock) {
-            if (bitmapPool.size >= 6) {
-                bitmapPool.removeFirst().recycle()
-            }
-            bitmapPool.addLast(bitmap)
         }
     }
 
@@ -1421,7 +1397,6 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
     private fun clearPageBitmapCache() {
         prefetchJob?.cancel()
         prefetchJob = null
-        inFlightBaseRenders.clear()
         pageBitmapCache.evictAll()
     }
 
@@ -1877,6 +1852,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _isToolProcessing.value = true
             var tempFile: File? = null
+            var succeeded = false
             try {
                 val resolved = resolveToReadableTempFile(sourceUri, null, "epub_to_txt", ".epub")
                     ?: throw IllegalStateException(str(R.string.msg_invalid_pdf_source))
@@ -1884,6 +1860,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 val stream = appContext.contentResolver.openOutputStream(outputUri)
                     ?: throw IllegalStateException(str(R.string.msg_unable_to_write_destination))
                 val wroteText = stream.use { EpubConverter.convertEpubToText(resolved.first, it) }
+                succeeded = wroteText
                 _snackbarMessages.tryEmit(
                     if (wroteText) str(R.string.msg_txt_saved) else str(R.string.msg_epub_empty)
                 )
@@ -1892,6 +1869,9 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarMessages.tryEmit(str(R.string.msg_epub_failed, e.message ?: unknownErrorText()))
                 withContext(Dispatchers.Main) { onComplete(false) }
             } finally {
+                if (!succeeded) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(appContext.contentResolver, outputUri) }
+                }
                 tempFile?.delete()
                 _isToolProcessing.value = false
             }
@@ -1906,13 +1886,15 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _isToolProcessing.value = true
             var tempFile: File? = null
+            var succeeded = false
             try {
                 val resolved = resolveToReadableTempFile(sourceUri, null, "epub_to_pdf", ".epub")
                     ?: throw IllegalStateException(str(R.string.msg_invalid_pdf_source))
                 if (resolved.second) tempFile = resolved.first
                 val stream = appContext.contentResolver.openOutputStream(outputUri)
                     ?: throw IllegalStateException(str(R.string.msg_unable_to_write_destination))
-                val wrotePdf = stream.use { EpubConverter.convertEpubToPdf(resolved.first, it) }
+                val wrotePdf = stream.use { EpubConverter.convertEpubToPdfWithStyles(appContext, resolved.first, it) }
+                succeeded = wrotePdf
                 _snackbarMessages.tryEmit(
                     if (wrotePdf) str(R.string.msg_epub_pdf_saved) else str(R.string.msg_epub_empty)
                 )
@@ -1921,6 +1903,9 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarMessages.tryEmit(str(R.string.msg_epub_failed, e.message ?: unknownErrorText()))
                 withContext(Dispatchers.Main) { onComplete(false) }
             } finally {
+                if (!succeeded) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(appContext.contentResolver, outputUri) }
+                }
                 tempFile?.delete()
                 _isToolProcessing.value = false
             }
@@ -1935,13 +1920,15 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _isToolProcessing.value = true
             var tempFile: File? = null
+            var succeeded = false
             try {
                 val resolved = resolveToReadableTempFile(sourceUri, null, "html_to_pdf", ".html")
                     ?: throw IllegalStateException(str(R.string.msg_invalid_pdf_source))
                 if (resolved.second) tempFile = resolved.first
                 val stream = appContext.contentResolver.openOutputStream(outputUri)
                     ?: throw IllegalStateException(str(R.string.msg_unable_to_write_destination))
-                val wrotePdf = stream.use { EpubConverter.convertHtmlToPdf(resolved.first, it) }
+                val wrotePdf = stream.use { EpubConverter.convertHtmlToPdfWithStyles(appContext, resolved.first, it) }
+                succeeded = wrotePdf
                 _snackbarMessages.tryEmit(
                     if (wrotePdf) str(R.string.msg_html_pdf_saved) else str(R.string.msg_html_empty)
                 )
@@ -1950,6 +1937,9 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarMessages.tryEmit(str(R.string.msg_html_failed, e.message ?: unknownErrorText()))
                 withContext(Dispatchers.Main) { onComplete(false) }
             } finally {
+                if (!succeeded) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(appContext.contentResolver, outputUri) }
+                }
                 tempFile?.delete()
                 _isToolProcessing.value = false
             }
@@ -1987,14 +1977,16 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
     fun convertPdfUriToTextUri(
         sourceUri: Uri,
         outputUri: Uri,
+        fallbackCachePath: String? = null,
         onComplete: (Boolean) -> Unit = {},
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             _isToolProcessing.value = true
             var tempFile: File? = null
             val hadActiveReader = _readerState.value != null
+            var succeeded = false
             try {
-                val resolved = resolveToReadableTempFile(sourceUri, null, "pdf_to_txt", ".pdf")
+                val resolved = resolveToReadableTempFile(sourceUri, fallbackCachePath, "pdf_to_txt", ".pdf")
                     ?: throw IllegalStateException(str(R.string.msg_invalid_pdf_source))
                 if (resolved.second) tempFile = resolved.first
                 val displayName = resolveDisplayNameForUri(sourceUri, "Document.pdf")
@@ -2004,6 +1996,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 if (!hadActiveReader) {
                     runCatching { engine.closeDocument() }
                 }
+                succeeded = wroteText
                 _snackbarMessages.tryEmit(
                     if (wroteText) str(R.string.msg_txt_saved) else str(R.string.msg_txt_empty)
                 )
@@ -2012,6 +2005,11 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarMessages.tryEmit(str(R.string.msg_txt_failed, e.message ?: unknownErrorText()))
                 withContext(Dispatchers.Main) { onComplete(false) }
             } finally {
+                if (!succeeded) {
+                    runCatching {
+                        android.provider.DocumentsContract.deleteDocument(appContext.contentResolver, outputUri)
+                    }
+                }
                 tempFile?.delete()
                 _isToolProcessing.value = false
             }
@@ -3141,6 +3139,8 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         engine.cancelActiveSearch()
+        clearPageBitmapCache()
+        pageTextCache.clear()
     }
 }
 

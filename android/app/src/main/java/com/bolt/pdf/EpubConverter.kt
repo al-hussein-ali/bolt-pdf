@@ -1,5 +1,6 @@
 package com.bolt.pdf
 
+import android.content.Context
 import android.graphics.Color
 import android.graphics.pdf.PdfDocument
 import android.text.Html
@@ -8,11 +9,20 @@ import android.text.StaticLayout
 import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.util.Xml
+import android.view.View
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.OutputStream
 import java.io.StringReader
 import java.util.zip.ZipFile
+import kotlin.coroutines.resume
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /**
  * Pure Kotlin/Android EPUB converter with zero external dependencies.
@@ -28,6 +38,20 @@ object EpubConverter {
     private const val A4_HEIGHT_PT = 842
     private const val MARGIN_H_PT = 44f
     private const val MARGIN_V_PT = 48f
+
+    // Pre-compiled regexes avoid repeated compilation per chapter/file during large EPUB exports.
+    private val TITLE_REGEX = Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
+    private val HEAD_REGEX = Regex("<head[^>]*>[\\s\\S]*?</head>", RegexOption.IGNORE_CASE)
+    private val SCRIPT_REGEX = Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE)
+    private val STYLE_REGEX = Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE)
+    private val BR_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+    private val BLOCK_END_REGEX = Regex("</(p|div|li|h[1-6]|blockquote|tr|section|article)>", RegexOption.IGNORE_CASE)
+    private val CELL_END_REGEX = Regex("</(td|th)>", RegexOption.IGNORE_CASE)
+    private val MULTI_SPACE_REGEX = Regex("[ \\t]{2,}")
+    private val TRAIL_SPACE_REGEX = Regex("[ \\t]+\\n")
+    private val LEAD_SPACE_REGEX = Regex("\\n[ \\t]+")
+    private val MULTI_NEWLINE_REGEX = Regex("\\n{3,}")
+    private val PARAGRAPH_SPLIT_REGEX = Regex("\\n{2,}")
 
     data class ParsedEpub(
         val title: String?,
@@ -80,9 +104,116 @@ object EpubConverter {
         return true
     }
 
+    /**
+     * Renders an HTML file into a multi-page A4 PDF preserving full CSS styles, colors,
+     * backgrounds, borders, tables, fonts, images, and native Arabic RTL/harakat shaping
+     * via Android's built-in Chromium WebView. Falls back to plain-text layout if WebView fails.
+     */
+    suspend fun convertHtmlToPdfWithStyles(
+        context: Context,
+        htmlFile: File,
+        outputStream: OutputStream,
+    ): Boolean {
+        val rawHtml = htmlFile.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        if (rawHtml.isBlank()) return false
+
+        val renderedByWebView = runCatching {
+            renderHtmlViaWebView(context, htmlFile, rawHtml, outputStream)
+        }.getOrDefault(false)
+
+        if (renderedByWebView) return true
+        return convertHtmlToPdf(htmlFile, outputStream)
+    }
+
+    private suspend fun renderHtmlViaWebView(
+        context: Context,
+        htmlFile: File,
+        rawHtml: String,
+        outputStream: OutputStream,
+    ): Boolean = withContext(Dispatchers.Main) {
+        val a4CssWidthPx = 794 // Standard A4 width at 96 DPI (matches desktop browsers)
+        val a4CssHeightPx = 1123 // Standard A4 height at 96 DPI
+        val scale = A4_WIDTH_PT.toFloat() / a4CssWidthPx.toFloat()
+
+        WebView.enableSlowWholeDocumentDraw()
+        val webView = WebView(context.applicationContext)
+        try {
+            webView.settings.apply {
+                javaScriptEnabled = false
+                allowFileAccess = true
+                allowContentAccess = true
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                defaultTextEncodingName = "UTF-8"
+            }
+            webView.setBackgroundColor(Color.WHITE)
+
+            // Lay out initially to A4 width so CSS wraps accurately
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(a4CssWidthPx, View.MeasureSpec.EXACTLY)
+            val initHeightSpec = View.MeasureSpec.makeMeasureSpec(a4CssHeightPx, View.MeasureSpec.EXACTLY)
+            webView.measure(widthSpec, initHeightSpec)
+            webView.layout(0, 0, a4CssWidthPx, a4CssHeightPx)
+
+            val loaded = suspendCancellableCoroutine<Boolean> { cont ->
+                webView.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        view?.postDelayed({
+                            if (cont.isActive) cont.resume(true)
+                        }, 300L)
+                    }
+                }
+                val baseUrl = htmlFile.parentFile?.toURI()?.toString()
+                webView.loadDataWithBaseURL(baseUrl, rawHtml, "text/html", "UTF-8", null)
+            }
+            if (!loaded) return@withContext false
+
+            // Re-measure natural full document height after CSS layout settles
+            webView.measure(
+                widthSpec,
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val measuredPx = webView.measuredHeight
+            @Suppress("DEPRECATION")
+            val contentPx = webView.contentHeight
+            val fullHeightPx = maxOf(measuredPx, contentPx, a4CssHeightPx).coerceAtMost(a4CssHeightPx * 100)
+            val fullHeightSpec = View.MeasureSpec.makeMeasureSpec(fullHeightPx, View.MeasureSpec.EXACTLY)
+            webView.measure(widthSpec, fullHeightSpec)
+            webView.layout(0, 0, a4CssWidthPx, fullHeightPx)
+
+            // Determine exact number of A4 pages needed
+            val pageCount = ceil(fullHeightPx.toFloat() / a4CssHeightPx.toFloat()).toInt().coerceAtLeast(1)
+
+            val pdf = PdfDocument()
+            try {
+                for (pageIdx in 0 until pageCount) {
+                    val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH_PT, A4_HEIGHT_PT, pageIdx + 1).create()
+                    val page = pdf.startPage(pageInfo)
+                    val canvas = page.canvas
+                    canvas.drawColor(Color.WHITE)
+                    canvas.save()
+                    canvas.scale(scale, scale)
+                    canvas.translate(0f, -(pageIdx * a4CssHeightPx).toFloat())
+                    webView.draw(canvas)
+                    canvas.restore()
+                    pdf.finishPage(page)
+                }
+                withContext(Dispatchers.IO) {
+                    pdf.writeTo(outputStream)
+                }
+            } finally {
+                pdf.close()
+            }
+            true
+        } finally {
+            webView.loadUrl("about:blank")
+            webView.clearCache(true)
+            webView.destroy()
+        }
+    }
+
     fun convertHtmlToPdf(htmlFile: File, outputStream: OutputStream): Boolean {
         val rawHtml = htmlFile.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        val title = Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
+        val title = TITLE_REGEX
             .find(rawHtml)
             ?.groupValues
             ?.getOrNull(1)
@@ -91,6 +222,142 @@ object EpubConverter {
         val text = htmlToCleanText(rawHtml)
         if (text.isBlank()) return false
         return writeChaptersToPdf(title = title, chapters = listOf(text), outputStream = outputStream)
+    }
+
+    /**
+     * Converts an EPUB book into a multi-page A4 PDF preserving CSS styles, headings,
+     * formatting, tables, embedded images, and native Arabic RTL/harakat shaping via
+     * Android's built-in Chromium WebView. Falls back to plain-text layout if WebView fails.
+     */
+    suspend fun convertEpubToPdfWithStyles(
+        context: Context,
+        epubFile: File,
+        outputStream: OutputStream,
+    ): Boolean {
+        val tempDir = File(context.cacheDir, "epub_render_${System.currentTimeMillis()}")
+        return try {
+            tempDir.mkdirs()
+            val chapterFiles = withContext(Dispatchers.IO) {
+                extractEpubChaptersToDir(epubFile, tempDir)
+            }
+            if (chapterFiles.isEmpty()) return false
+
+            val rendered = runCatching {
+                renderHtmlFilesViaWebView(context, chapterFiles, outputStream)
+            }.getOrDefault(false)
+
+            if (rendered) true else convertEpubToPdf(epubFile, outputStream)
+        } finally {
+            runCatching { tempDir.deleteRecursively() }
+        }
+    }
+
+    private fun extractEpubChaptersToDir(epubFile: File, outDir: File): List<File> {
+        val canonicalRoot = outDir.canonicalPath
+        ZipFile(epubFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                val target = File(outDir, entry.name)
+                if (!target.canonicalPath.startsWith(canonicalRoot + File.separator)) continue
+                target.parentFile?.mkdirs()
+                zip.getInputStream(entry).use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+            val opfPath = findOpfPath(zip) ?: return emptyList()
+            val opfDir = opfPath.substringBeforeLast('/', missingDelimiterValue = "")
+            val opfEntry = zip.getEntry(opfPath) ?: return emptyList()
+            val opfXml = zip.getInputStream(opfEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val (_, chapterHrefs) = parseOpf(opfXml)
+            return chapterHrefs.mapNotNull { href ->
+                val decodedHref = android.net.Uri.decode(href.substringBefore('#'))
+                val entryPath = resolveZipPath(opfDir, decodedHref)
+                val f = File(outDir, entryPath)
+                if (f.exists() && f.isFile) f else null
+            }
+        }
+    }
+
+    private suspend fun renderHtmlFilesViaWebView(
+        context: Context,
+        htmlFiles: List<File>,
+        outputStream: OutputStream,
+    ): Boolean = withContext(Dispatchers.Main) {
+        val a4CssWidthPx = 794
+        val a4CssHeightPx = 1123
+        val scale = A4_WIDTH_PT.toFloat() / a4CssWidthPx.toFloat()
+
+        WebView.enableSlowWholeDocumentDraw()
+        val webView = WebView(context.applicationContext)
+        val pdf = PdfDocument()
+        try {
+            webView.settings.apply {
+                javaScriptEnabled = false
+                allowFileAccess = true
+                allowContentAccess = true
+                loadWithOverviewMode = true
+                useWideViewPort = true
+                defaultTextEncodingName = "UTF-8"
+            }
+            webView.setBackgroundColor(Color.WHITE)
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(a4CssWidthPx, View.MeasureSpec.EXACTLY)
+
+            var pageNumber = 1
+            for (htmlFile in htmlFiles) {
+                val rawHtml = htmlFile.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (rawHtml.isBlank()) continue
+
+                webView.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(a4CssHeightPx, View.MeasureSpec.EXACTLY))
+                webView.layout(0, 0, a4CssWidthPx, a4CssHeightPx)
+
+                val loaded = suspendCancellableCoroutine<Boolean> { cont ->
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            view?.postDelayed({
+                                if (cont.isActive) cont.resume(true)
+                            }, 200L)
+                        }
+                    }
+                    val baseUrl = htmlFile.parentFile?.toURI()?.toString()
+                    webView.loadDataWithBaseURL(baseUrl, rawHtml, "text/html", "UTF-8", null)
+                }
+                if (!loaded) continue
+
+                webView.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                val measuredPx = webView.measuredHeight
+                @Suppress("DEPRECATION")
+                val contentPx = webView.contentHeight
+                val fullHeightPx = maxOf(measuredPx, contentPx, a4CssHeightPx).coerceAtMost(a4CssHeightPx * 100)
+                webView.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(fullHeightPx, View.MeasureSpec.EXACTLY))
+                webView.layout(0, 0, a4CssWidthPx, fullHeightPx)
+
+                val chapterPages = ceil(fullHeightPx.toFloat() / a4CssHeightPx.toFloat()).toInt().coerceAtLeast(1)
+                for (i in 0 until chapterPages) {
+                    val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH_PT, A4_HEIGHT_PT, pageNumber++).create()
+                    val page = pdf.startPage(pageInfo)
+                    val canvas = page.canvas
+                    canvas.drawColor(Color.WHITE)
+                    canvas.save()
+                    canvas.scale(scale, scale)
+                    canvas.translate(0f, -(i * a4CssHeightPx).toFloat())
+                    webView.draw(canvas)
+                    canvas.restore()
+                    pdf.finishPage(page)
+                }
+            }
+            if (pageNumber == 1) return@withContext false
+            withContext(Dispatchers.IO) {
+                pdf.writeTo(outputStream)
+            }
+            true
+        } finally {
+            pdf.close()
+            webView.loadUrl("about:blank")
+            webView.clearCache(true)
+            webView.destroy()
+        }
     }
 
     fun convertEpubToPdf(epubFile: File, outputStream: OutputStream): Boolean {
@@ -182,7 +449,7 @@ object EpubConverter {
                 if (chapterIdx > 0 && cursorY > MARGIN_V_PT + 20f) {
                     newPage()
                 }
-                val paragraphs = chapterText.split(Regex("\n{2,}"))
+                val paragraphs = chapterText.split(PARAGRAPH_SPLIT_REGEX)
                 for (para in paragraphs) {
                     drawParagraph(para, bodyPaint, spacingAfter = 8f)
                 }
@@ -285,22 +552,22 @@ object EpubConverter {
         // Strip <head>, <script>, and <style> blocks so CSS/metadata never leak into the text,
         // and ensure block/table boundaries emit explicit whitespace/newlines so words never glue together.
         val bodyOnly = rawHtml
-            .replace(Regex("<head[^>]*>[\\s\\S]*?</head>", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("</(p|div|li|h[1-6]|blockquote|tr|section|article)>", RegexOption.IGNORE_CASE), "</$1>\n\n")
-            .replace(Regex("</(td|th)>", RegexOption.IGNORE_CASE), "</$1> ")
+            .replace(HEAD_REGEX, "")
+            .replace(SCRIPT_REGEX, "")
+            .replace(STYLE_REGEX, "")
+            .replace(BR_REGEX, "\n")
+            .replace(BLOCK_END_REGEX, "</$1>\n\n")
+            .replace(CELL_END_REGEX, "</$1> ")
         val spanned = Html.fromHtml(bodyOnly, Html.FROM_HTML_MODE_COMPACT)
         return spanned.toString()
             .replace('\u00A0', ' ')
             .replace('\u200B', ' ')
             .replace('\uFEFF', ' ')
             .replace('\uFFFC', ' ') // object replacement char for stripped <img> tags
-            .replace(Regex("[ \\t]{2,}"), " ")
-            .replace(Regex("[ \\t]+\\n"), "\n")
-            .replace(Regex("\\n[ \\t]+"), "\n")
-            .replace(Regex("\\n{3,}"), "\n\n")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .replace(TRAIL_SPACE_REGEX, "\n")
+            .replace(LEAD_SPACE_REGEX, "\n")
+            .replace(MULTI_NEWLINE_REGEX, "\n\n")
             .trim()
     }
 }
