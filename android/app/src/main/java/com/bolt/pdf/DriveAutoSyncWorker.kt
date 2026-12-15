@@ -187,7 +187,7 @@ internal object DriveSyncNotificationHelper {
         if (!canNotify(context)) return
         ensureChannel(context)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setSmallIcon(R.drawable.ic_notification_sync)
             .setContentTitle(title)
             .setContentText(content)
             .setOngoing(true)
@@ -209,7 +209,7 @@ internal object DriveSyncNotificationHelper {
         if (!canNotify(context)) return
         ensureChannel(context)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setSmallIcon(R.drawable.ic_notification_sync)
             .setContentTitle(title)
             .setContentText(content)
             .setAutoCancel(true)

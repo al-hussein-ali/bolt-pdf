@@ -455,7 +455,7 @@ fun SettingsScreen(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
                     Text(
-                        text = strings.convertingToText,
+                        text = strings.processing,
                         style = MaterialTheme.typography.titleMedium
                     )
                 }

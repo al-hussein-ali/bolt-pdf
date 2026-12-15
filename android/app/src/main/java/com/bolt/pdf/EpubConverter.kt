@@ -15,7 +15,9 @@ import android.webkit.WebViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.xmlpull.v1.XmlPullParser
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
 import java.io.StringReader
@@ -104,10 +106,29 @@ object EpubConverter {
         return true
     }
 
+    private suspend fun writeVerifiedPdfBytes(
+        bytes: ByteArray?,
+        outputStream: OutputStream,
+    ): Boolean {
+        if (bytes == null || bytes.size < 16) return false
+        val isPdfHeader = bytes[0] == '%'.code.toByte() &&
+            bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'D'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[4] == '-'.code.toByte()
+        if (!isPdfHeader) return false
+        withContext(Dispatchers.IO) {
+            outputStream.write(bytes)
+            outputStream.flush()
+        }
+        return true
+    }
+
     /**
      * Renders an HTML file into a multi-page A4 PDF preserving full CSS styles, colors,
      * backgrounds, borders, tables, fonts, images, and native Arabic RTL/harakat shaping
-     * via Android's built-in Chromium WebView. Falls back to plain-text layout if WebView fails.
+     * via Android's built-in Chromium WebView. Buffers in memory so a failed render never
+     * leaves partial/corrupted bytes in the output file, and falls back to plain-text layout.
      */
     suspend fun convertHtmlToPdfWithStyles(
         context: Context,
@@ -117,20 +138,21 @@ object EpubConverter {
         val rawHtml = htmlFile.bufferedReader(Charsets.UTF_8).use { it.readText() }
         if (rawHtml.isBlank()) return false
 
-        val renderedByWebView = runCatching {
-            renderHtmlViaWebView(context, htmlFile, rawHtml, outputStream)
-        }.getOrDefault(false)
+        val webViewBytes = runCatching {
+            withTimeoutOrNull(15_000L) {
+                renderHtmlViaWebViewBytes(context, htmlFile, rawHtml)
+            }
+        }.getOrNull()
 
-        if (renderedByWebView) return true
+        if (writeVerifiedPdfBytes(webViewBytes, outputStream)) return true
         return convertHtmlToPdf(htmlFile, outputStream)
     }
 
-    private suspend fun renderHtmlViaWebView(
+    private suspend fun renderHtmlViaWebViewBytes(
         context: Context,
         htmlFile: File,
         rawHtml: String,
-        outputStream: OutputStream,
-    ): Boolean = withContext(Dispatchers.Main) {
+    ): ByteArray? = withContext(Dispatchers.Main) {
         val a4CssWidthPx = 794 // Standard A4 width at 96 DPI (matches desktop browsers)
         val a4CssHeightPx = 1123 // Standard A4 height at 96 DPI
         val scale = A4_WIDTH_PT.toFloat() / a4CssWidthPx.toFloat()
@@ -148,26 +170,45 @@ object EpubConverter {
             }
             webView.setBackgroundColor(Color.WHITE)
 
-            // Lay out initially to A4 width so CSS wraps accurately
             val widthSpec = View.MeasureSpec.makeMeasureSpec(a4CssWidthPx, View.MeasureSpec.EXACTLY)
             val initHeightSpec = View.MeasureSpec.makeMeasureSpec(a4CssHeightPx, View.MeasureSpec.EXACTLY)
             webView.measure(widthSpec, initHeightSpec)
             webView.layout(0, 0, a4CssWidthPx, a4CssHeightPx)
 
             val loaded = suspendCancellableCoroutine<Boolean> { cont ->
+                var resumed = false
+                fun finish(ok: Boolean) {
+                    if (!resumed && cont.isActive) {
+                        resumed = true
+                        cont.resume(ok)
+                    }
+                }
                 webView.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
-                        view?.postDelayed({
-                            if (cont.isActive) cont.resume(true)
-                        }, 300L)
+                        view?.postDelayed({ finish(true) }, 250L)
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: android.webkit.WebResourceRequest?,
+                        error: android.webkit.WebResourceError?,
+                    ) {
+                        if (request?.isForMainFrame == true) finish(false)
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: android.webkit.RenderProcessGoneDetail?,
+                    ): Boolean {
+                        finish(false)
+                        return true
                     }
                 }
                 val baseUrl = htmlFile.parentFile?.toURI()?.toString()
                 webView.loadDataWithBaseURL(baseUrl, rawHtml, "text/html", "UTF-8", null)
             }
-            if (!loaded) return@withContext false
+            if (!loaded) return@withContext null
 
-            // Re-measure natural full document height after CSS layout settles
             webView.measure(
                 widthSpec,
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
@@ -180,9 +221,9 @@ object EpubConverter {
             webView.measure(widthSpec, fullHeightSpec)
             webView.layout(0, 0, a4CssWidthPx, fullHeightPx)
 
-            // Determine exact number of A4 pages needed
             val pageCount = ceil(fullHeightPx.toFloat() / a4CssHeightPx.toFloat()).toInt().coerceAtLeast(1)
 
+            val buf = ByteArrayOutputStream(32 * 1024)
             val pdf = PdfDocument()
             try {
                 for (pageIdx in 0 until pageCount) {
@@ -197,17 +238,15 @@ object EpubConverter {
                     canvas.restore()
                     pdf.finishPage(page)
                 }
-                withContext(Dispatchers.IO) {
-                    pdf.writeTo(outputStream)
-                }
+                // Write on the same thread that created/drew PdfDocument
+                pdf.writeTo(buf)
             } finally {
                 pdf.close()
             }
-            true
+            buf.toByteArray()
         } finally {
-            webView.loadUrl("about:blank")
-            webView.clearCache(true)
-            webView.destroy()
+            runCatching { webView.clearCache(true) }
+            runCatching { webView.destroy() }
         }
     }
 
@@ -242,11 +281,13 @@ object EpubConverter {
             }
             if (chapterFiles.isEmpty()) return false
 
-            val rendered = runCatching {
-                renderHtmlFilesViaWebView(context, chapterFiles, outputStream)
-            }.getOrDefault(false)
+            val webViewBytes = runCatching {
+                withTimeoutOrNull(60_000L) {
+                    renderHtmlFilesViaWebViewBytes(context, chapterFiles)
+                }
+            }.getOrNull()
 
-            if (rendered) true else convertEpubToPdf(epubFile, outputStream)
+            if (writeVerifiedPdfBytes(webViewBytes, outputStream)) true else convertEpubToPdf(epubFile, outputStream)
         } finally {
             runCatching { tempDir.deleteRecursively() }
         }
@@ -280,17 +321,17 @@ object EpubConverter {
         }
     }
 
-    private suspend fun renderHtmlFilesViaWebView(
+    private suspend fun renderHtmlFilesViaWebViewBytes(
         context: Context,
         htmlFiles: List<File>,
-        outputStream: OutputStream,
-    ): Boolean = withContext(Dispatchers.Main) {
+    ): ByteArray? = withContext(Dispatchers.Main) {
         val a4CssWidthPx = 794
         val a4CssHeightPx = 1123
         val scale = A4_WIDTH_PT.toFloat() / a4CssWidthPx.toFloat()
 
         WebView.enableSlowWholeDocumentDraw()
         val webView = WebView(context.applicationContext)
+        val buf = ByteArrayOutputStream(64 * 1024)
         val pdf = PdfDocument()
         try {
             webView.settings.apply {
@@ -312,17 +353,40 @@ object EpubConverter {
                 webView.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(a4CssHeightPx, View.MeasureSpec.EXACTLY))
                 webView.layout(0, 0, a4CssWidthPx, a4CssHeightPx)
 
-                val loaded = suspendCancellableCoroutine<Boolean> { cont ->
-                    webView.webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            view?.postDelayed({
-                                if (cont.isActive) cont.resume(true)
-                            }, 200L)
+                val loaded = withTimeoutOrNull(10_000L) {
+                    suspendCancellableCoroutine<Boolean> { cont ->
+                        var resumed = false
+                        fun finish(ok: Boolean) {
+                            if (!resumed && cont.isActive) {
+                                resumed = true
+                                cont.resume(ok)
+                            }
                         }
+                        webView.webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                view?.postDelayed({ finish(true) }, 180L)
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: android.webkit.WebResourceRequest?,
+                                error: android.webkit.WebResourceError?,
+                            ) {
+                                if (request?.isForMainFrame == true) finish(false)
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: android.webkit.RenderProcessGoneDetail?,
+                            ): Boolean {
+                                finish(false)
+                                return true
+                            }
+                        }
+                        val baseUrl = htmlFile.parentFile?.toURI()?.toString()
+                        webView.loadDataWithBaseURL(baseUrl, rawHtml, "text/html", "UTF-8", null)
                     }
-                    val baseUrl = htmlFile.parentFile?.toURI()?.toString()
-                    webView.loadDataWithBaseURL(baseUrl, rawHtml, "text/html", "UTF-8", null)
-                }
+                } ?: false
                 if (!loaded) continue
 
                 webView.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
@@ -347,16 +411,13 @@ object EpubConverter {
                     pdf.finishPage(page)
                 }
             }
-            if (pageNumber == 1) return@withContext false
-            withContext(Dispatchers.IO) {
-                pdf.writeTo(outputStream)
-            }
-            true
+            if (pageNumber == 1) return@withContext null
+            pdf.writeTo(buf)
+            buf.toByteArray()
         } finally {
             pdf.close()
-            webView.loadUrl("about:blank")
-            webView.clearCache(true)
-            webView.destroy()
+            runCatching { webView.clearCache(true) }
+            runCatching { webView.destroy() }
         }
     }
 

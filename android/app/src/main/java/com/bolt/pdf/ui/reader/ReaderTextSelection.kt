@@ -224,12 +224,16 @@ internal fun getVisualPageText(content: PageTextContent): VisualPageText {
     val medianH = sortedHeights[sortedHeights.size / 2].coerceAtLeast(0.005f)
     val dropCapThreshold = medianH * 1.65f
 
-    // Cluster normal-height characters into lines first so tall drop-caps never merge multiple lines
-    val normalItems = validItems.filter { it.height <= dropCapThreshold }.sortedBy { it.midY }
-    val dropCapItems = validItems.filter { it.height > dropCapThreshold }
+    // Cluster normal-height NON-MARK base characters into lines first so tall
+    // diacritics/tanween (e.g. "اً") never spawn phantom lines above their base word.
+    val baseNormalItems = validItems
+        .filter { !isCombiningMark(it.text) && it.height <= dropCapThreshold }
+        .sortedBy { it.midY }
+    val markItems = validItems.filter { isCombiningMark(it.text) }
+    val dropCapItems = validItems.filter { !isCombiningMark(it.text) && it.height > dropCapThreshold }
 
     val lines = mutableListOf<MutableList<RawItem>>()
-    for (item in normalItems) {
+    for (item in baseNormalItems) {
         val targetLine = lines.lastOrNull()?.takeIf { line ->
             val lineMidY = line.map { it.midY }.average().toFloat()
             abs(item.midY - lineMidY) < medianH * 0.58f
@@ -238,6 +242,19 @@ internal fun getVisualPageText(content: PageTextContent): VisualPageText {
             targetLine.add(item)
         } else {
             lines.add(mutableListOf(item))
+        }
+    }
+
+    // Attach combining marks (harakat / tanween) to the closest base line
+    for (m in markItems) {
+        if (lines.isEmpty()) {
+            lines.add(mutableListOf(m))
+        } else {
+            val bestLine = lines.minByOrNull { line ->
+                val lineMidY = line.map { it.midY }.average().toFloat()
+                abs(m.midY - lineMidY)
+            }
+            bestLine?.add(m)
         }
     }
 
@@ -375,9 +392,10 @@ private fun computeLineSpaceThreshold(lineChars: List<VisualChar>): Float {
         .filter { it > 0.001f }
         .sorted()
     val medianWidth = if (widths.isNotEmpty()) widths[widths.size / 2] else 0.01f
-    // Use a tighter threshold so Arabic/proportional inter-word gaps are reliably detected
-    // without merging adjacent words into a single selection or glued string.
-    return (medianWidth * 0.18f).coerceAtLeast(0.0012f)
+    // Non-joining Arabic letters (ا د ذ ر ز و ة) have a natural internal kerning gap
+    // around 0.18-0.26x of median glyph width. Use 0.34x so words are never split mid-word
+    // while genuine inter-word spaces are still detected.
+    return (medianWidth * 0.34f).coerceAtLeast(0.003f)
 }
 
 private fun hasWordGapBetween(
@@ -570,20 +588,27 @@ private fun sanitizeCopiedText(raw: String): String {
 }
 
 internal fun extractPageLogicalText(content: PageTextContent): String {
-    val vChars = getVisualPageText(content).chars
-    if (vChars.isEmpty()) {
-        return sanitizeCopiedText(content.fullText).trim()
+    // Prefer PDFium's own extracted logical text stream (real PDF spaces, real line breaks,
+    // no guessed glyph-gap splitting on Arabic non-joining letters like ا د ذ ر ز و).
+    val direct = sanitizeCopiedText(
+        content.fullText
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+    )
+        .lines()
+        .joinToString("\n") { it.trimEnd() }
+        .trim()
+    if (direct.isNotBlank()) {
+        return direct
     }
-    val reconstructed = vChars
+
+    val vChars = getVisualPageText(content).chars
+    if (vChars.isEmpty()) return ""
+    return vChars
         .groupBy { it.lineIdx }
         .values
         .joinToString("\n") { lineChars -> buildLogicalLineText(lineChars) }
-        .trimEnd()
-    return if (reconstructed.isNotBlank()) {
-        reconstructed
-    } else {
-        sanitizeCopiedText(content.fullText).trim()
-    }
+        .trim()
 }
 
 internal fun buildLogicalLineText(lineChars: List<VisualChar>): String {

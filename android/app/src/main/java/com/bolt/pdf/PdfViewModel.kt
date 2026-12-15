@@ -2611,6 +2611,11 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch(Dispatchers.IO) {
             _isSyncingDrive.value = true
+            DriveSyncNotificationHelper.showProgress(
+                context = appContext,
+                title = "Uploading to Google Drive",
+                content = "Preparing ${items.size} file(s)…"
+            )
             try {
                 val token = driveSyncManager.fetchAccessToken()
                 val candidates = mutableListOf<UploadCandidate>()
@@ -2636,9 +2641,11 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 uploadCandidatesInternal(token, candidates)
             } catch (authEx: DriveAuthResolutionException) {
+                DriveSyncNotificationHelper.dismiss(appContext)
                 pendingDriveRetryAction = { uploadRecentToDrive(items) }
                 _driveAuthPendingIntent.tryEmit(authEx.pendingIntent)
             } catch (e: Exception) {
+                DriveSyncNotificationHelper.dismiss(appContext)
                 _snackbarMessages.tryEmit(
                     str(R.string.msg_upload_failed, e.message ?: unknownErrorText())
                 )
@@ -2660,6 +2667,11 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch(Dispatchers.IO) {
             _isSyncingDrive.value = true
+            DriveSyncNotificationHelper.showProgress(
+                context = appContext,
+                title = "Uploading to Google Drive",
+                content = "Preparing ${items.size} file(s)…"
+            )
             try {
                 val token = driveSyncManager.fetchAccessToken()
                 val recentByHash = _recentFiles.value.associateBy { it.fileHash }
@@ -2850,6 +2862,11 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch(Dispatchers.IO) {
             _isSyncingDrive.value = true
+            DriveSyncNotificationHelper.showProgress(
+                context = appContext,
+                title = "Syncing with Google Drive",
+                content = "Connecting to Google Drive…"
+            )
             try {
                 val token = driveSyncManager.fetchAccessToken()
                 val (_, remoteItems) = driveSyncManager.loadManifest(token)
