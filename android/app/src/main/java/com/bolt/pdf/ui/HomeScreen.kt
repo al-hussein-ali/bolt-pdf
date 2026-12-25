@@ -101,6 +101,7 @@ fun HomeScreen(
     favoriteUris: Set<String>,
     hiddenFromRecentHashes: Set<String>,
     isOpeningDocument: Boolean,
+    isToolProcessing: Boolean = false,
     snackbarHostState: SnackbarHostState,
     onOpenSettings: () -> Unit,
     onSelectSortOption: (HomeSortOption) -> Unit,
@@ -534,8 +535,10 @@ fun HomeScreen(
                 }
             }
 
-            if (isOpeningDocument) {
-                OpeningDocumentOverlay(strings.openingPdf)
+            if (isOpeningDocument || isToolProcessing) {
+                OpeningDocumentOverlay(
+                    if (isToolProcessing) strings.processing else strings.openingPdf
+                )
             }
         }
 
