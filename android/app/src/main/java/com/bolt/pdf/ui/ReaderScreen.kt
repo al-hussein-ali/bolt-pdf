@@ -133,6 +133,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -483,7 +484,8 @@ fun ReaderScreen(
                 }
             }
 
-            // Persist reading position continuously (debounced inside ViewModel)
+            // Persist reading position (debounced so 60-120 Hz scrolling doesn't trigger
+            // redundant StateFlow updates and recompositions on every pixel).
             LaunchedEffect(pageWidthPx, viewportWidthPx, state.dimensions, state.pageLayoutMode) {
                 snapshotFlow {
                     val idx = if (state.pageLayoutMode == PageLayoutMode.HORIZONTAL_PAGER) {
@@ -501,7 +503,9 @@ fun ReaderScreen(
                         offset,
                         Triple(zoomScale, panOffsetX, progress.manualRotation)
                     )
-                }.collect { (firstIdx, firstOffset, zoomTuple) ->
+                }
+                    .debounce(250L)
+                    .collect { (firstIdx, firstOffset, zoomTuple) ->
                     val dim = state.dimensions.getOrNull(firstIdx)
                     val pageHeightPx = if (dim != null) {
                         (pageWidthPx.toFloat() / dim.aspectRatio.coerceAtLeast(0.1f)).coerceAtLeast(1f)
@@ -554,9 +558,9 @@ fun ReaderScreen(
                         topPaddingPx = with(density) { topContentPadding.roundToPx() }
                     )
                 }
-                    .debounce(120L)
+                    .debounce(200L)
                     .collectLatest { snap ->
-                        if (snap.zoomScale <= 1.25f) {
+                        if (snap.zoomScale <= 1.10f) {
                             activeZoomTiles = emptyMap()
                             return@collectLatest
                         }
@@ -658,7 +662,7 @@ fun ReaderScreen(
             // Prefetch adjacent pages into LRU cache when idle (skip while scrubbing scrollbar)
             LaunchedEffect(progress.lastPageIndex, pageWidthPx, progress.manualRotation, state.dimensions, isFastScrolling) {
                 if (isFastScrolling) return@LaunchedEffect
-                kotlinx.coroutines.delay(150)
+                kotlinx.coroutines.delay(300)
                 viewModel.prefetchAdjacentPages(
                     currentPage = progress.lastPageIndex.toInt(),
                     targetWidthPx = pageWidthPx,
@@ -1769,6 +1773,7 @@ private fun PdfPageItem(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = "Page ${pageIndex + 1}",
                     contentScale = ContentScale.FillBounds,
+                    filterQuality = FilterQuality.High,
                     colorFilter = nightFilter,
                     modifier = Modifier.fillMaxSize()
                 )

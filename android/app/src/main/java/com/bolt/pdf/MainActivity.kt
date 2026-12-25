@@ -183,9 +183,7 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.OpenDocument()
             ) { srcUri ->
                 if (srcUri != null) {
-                    pendingHtmlToPdfSourceUri = srcUri
-                    val name = viewModel.resolveDisplayNameForUri(srcUri, "Document.html")
-                    htmlToPdfSaveLauncher.launch(viewModel.defaultConvertedFileName(name, "pdf"))
+                    viewModel.printHtmlUriToPdf(this@MainActivity, srcUri)
                 }
             }
             val markdownPickerLauncher = rememberLauncherForActivityResult(
@@ -238,11 +236,15 @@ class MainActivity : ComponentActivity() {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_RESUME -> {
+                            EpubConverter.setCurrentActivity(this@MainActivity)
                             viewModel.syncLanguageFromSystemIfNeeded()
                             viewModel.refreshRecentFiles()
                             viewModel.refreshDevicePdfs(onlyIfNeeded = true)
                         }
-                        Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> viewModel.flushProgress()
+                        Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                            EpubConverter.clearCurrentActivity(this@MainActivity)
+                            viewModel.flushProgress()
+                        }
                         else -> {}
                     }
                 }
@@ -524,6 +526,7 @@ class MainActivity : ComponentActivity() {
                                 favoriteUris = favoriteUris,
                                 hiddenFromRecentHashes = hiddenFromRecentHashes,
                                 isOpeningDocument = isOpeningDocument,
+                                isToolProcessing = isToolProcessing,
                                 snackbarHostState = snackbarHostState,
                                 onOpenSettings = { subScreen = HomeSubScreen.SETTINGS },
                                 onSelectSortOption = { option -> viewModel.setSortOption(option) },

@@ -169,9 +169,9 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
     private val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
     private val isLowRamDevice: Boolean = activityManager?.isLowRamDevice == true
     private val maxBaseEdgePx: Int = if (isLowRamDevice || (activityManager?.memoryClass ?: 192) <= 128) {
-        1600
-    } else {
         2048
+    } else {
+        2880
     }
     private val pageBitmapCacheMaxKb: Int = run {
         val memClassMb = (activityManager?.memoryClass ?: 192).coerceAtLeast(64)
@@ -1912,6 +1912,41 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun printHtmlUriToPdf(
+        activity: android.app.Activity,
+        sourceUri: Uri,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isToolProcessing.value = true
+            var tempFile: File? = null
+            try {
+                val resolved = resolveToReadableTempFile(sourceUri, null, "html_print", ".html")
+                    ?: throw IllegalStateException(str(R.string.msg_invalid_pdf_source))
+                if (resolved.second) tempFile = resolved.first
+                val displayName = resolveDisplayNameForUri(sourceUri, "Document.html")
+                val jobName = displayName.substringBeforeLast('.', missingDelimiterValue = displayName)
+                    .trim()
+                    .ifEmpty { "Document" }
+                val started = EpubConverter.printHtmlFileToPdf(activity, resolved.first, jobName)
+                if (!started) {
+                    _snackbarMessages.tryEmit(str(R.string.msg_html_empty))
+                }
+            } catch (e: Exception) {
+                _snackbarMessages.tryEmit(str(R.string.msg_html_failed, e.message ?: unknownErrorText()))
+            } finally {
+                _isToolProcessing.value = false
+                // Keep tempFile briefly for WebView base URL resolution during print preview
+                if (tempFile != null) {
+                    val toDelete = tempFile
+                    viewModelScope.launch(Dispatchers.IO) {
+                        kotlinx.coroutines.delay(120_000L)
+                        runCatching { toDelete.delete() }
+                    }
+                }
+            }
+        }
+    }
+
     fun convertHtmlUriToPdfUri(
         sourceUri: Uri,
         outputUri: Uri,
@@ -2891,7 +2926,14 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                     title = "Syncing with Google Drive",
                     content = "Checking ${remoteItems.size} file(s)…"
                 )
-                for (remote in remoteItems) {
+                remoteItems.forEachIndexed { idx, remote ->
+                    DriveSyncNotificationHelper.showProgress(
+                        context = appContext,
+                        title = "Syncing with Google Drive",
+                        content = "${remote.displayName} (${idx + 1}/${remoteItems.size})",
+                        progress = idx,
+                        max = remoteItems.size
+                    )
                     val existingRecent = localRecentsByHash[remote.fileHash]
                     if (existingRecent != null) {
                         var currentRecent = existingRecent
@@ -2899,6 +2941,13 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                         val stillOnDevice = findMatchingDevicePdf(remote, deviceList) != null ||
                             isLocalFileReadable(existingRecent.fileUri, existingRecent.fallbackCachePath)
                         if (!stillOnDevice && remote.driveFileId.isNotBlank()) {
+                            DriveSyncNotificationHelper.showProgress(
+                                context = appContext,
+                                title = "Downloading from Google Drive",
+                                content = "${remote.displayName} (${idx + 1}/${remoteItems.size})",
+                                progress = idx,
+                                max = remoteItems.size
+                            )
                             val (newUri, newFallback) = driveSyncManager.downloadPdfToDevice(
                                 accessToken = token,
                                 driveFileId = remote.driveFileId,
@@ -2927,7 +2976,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             )
                         }
-                        continue
+                        return@forEachIndexed
                     }
 
                     // Not in Recent yet: check if file already exists on this device to avoid downloading & duplicating
@@ -2941,7 +2990,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                             linkedLocalCount++
                         }
                     } else {
-                        if (remote.driveFileId.isBlank()) continue
+                        if (remote.driveFileId.isBlank()) return@forEachIndexed
                         val (downloadedUri, downloadedFallback) = driveSyncManager.downloadPdfToDevice(
                             accessToken = token,
                             driveFileId = remote.driveFileId,
@@ -2956,7 +3005,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                     // If it was uploaded from On Device without ever being opened or favorited,
                     // keep it in On Device only — do not insert it into Recent or Favorites.
                     if (!remote.inRecent && !remote.isFavorite) {
-                        continue
+                        return@forEachIndexed
                     }
 
                     val rotation = runCatching {

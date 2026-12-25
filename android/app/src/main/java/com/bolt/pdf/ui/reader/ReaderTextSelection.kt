@@ -281,13 +281,15 @@ internal fun getVisualPageText(content: PageTextContent): VisualPageText {
         }
         // Deduplicate faux-bold / double-drawn glyphs & duplicate combining marks
         // (text is already NFKC-normalized so different Arabic Presentation Forms match).
+        // Use a tight fraction of the glyph's OWN width so legitimate adjacent identical
+        // letters (e.g. "ll" in "Skill", "ff" in "Offline", "لل" in "اللغة", "//" in URLs)
+        // are NEVER falsely deleted.
         val deduped = ArrayList<RawItem>(ordered.size)
-        val xTolBase = medianH * 0.55f
-        val yTol = medianH * 0.55f
+        val yTol = medianH * 0.25f
         for (item in ordered) {
             val itemW = (item.rect.right - item.rect.left).coerceAtLeast(0.001f)
             val isMark = isCombiningMark(item.text)
-            val xTol = if (isMark) medianH * 0.9f else max(itemW, xTolBase) * 0.85f
+            val xTol = if (isMark) medianH * 0.45f else itemW * 0.35f
             val isDuplicate = deduped.any { prev ->
                 prev.text == item.text &&
                     abs(prev.midX - item.midX) < xTol &&
@@ -588,22 +590,43 @@ private fun sanitizeCopiedText(raw: String): String {
 }
 
 internal fun extractPageLogicalText(content: PageTextContent): String {
-    // Prefer PDFium's own extracted logical text stream (real PDF spaces, real line breaks,
-    // no guessed glyph-gap splitting on Arabic non-joining letters like ا د ذ ر ز و).
-    val direct = sanitizeCopiedText(
-        content.fullText
-            .replace("\r\n", "\n")
-            .replace('\r', '\n')
-    )
-        .lines()
-        .joinToString("\n") { it.trimEnd() }
-        .trim()
-    if (direct.isNotBlank()) {
-        return direct
+    // Use geometric line extraction for pages containing Arabic/RTL characters, because
+    // PDFium's raw `fullText` often emits Arabic glyphs in visual LTR order (e.g. "ةيقيقحلا"
+    // instead of "الحقيقية", "نم" instead of "من"). For pure LTR/ASCII pages, prefer PDFium's
+    // own logical `fullText` stream for exact spacing and line breaks.
+    val hasRtl = content.fullText.any { ch ->
+        when (Character.getDirectionality(ch)) {
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT,
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> true
+            else -> false
+        }
+    }
+
+    if (!hasRtl) {
+        val direct = sanitizeCopiedText(
+            content.fullText
+                .replace("\r\n", "\n")
+                .replace('\r', '\n')
+        )
+            .lines()
+            .joinToString("\n") { it.trimEnd() }
+            .trim()
+        if (direct.isNotBlank()) {
+            return direct
+        }
     }
 
     val vChars = getVisualPageText(content).chars
-    if (vChars.isEmpty()) return ""
+    if (vChars.isEmpty()) {
+        return sanitizeCopiedText(
+            content.fullText
+                .replace("\r\n", "\n")
+                .replace('\r', '\n')
+        )
+            .lines()
+            .joinToString("\n") { it.trimEnd() }
+            .trim()
+    }
     return vChars
         .groupBy { it.lineIdx }
         .values
@@ -648,7 +671,56 @@ internal fun buildLogicalLineText(lineChars: List<VisualChar>): String {
     }
 
     val joined = if (!isRtl) {
-        rawTokens.joinToString("") { it.first }
+        // On LTR-dominant lines (e.g. "Flutter Cross Platform • الأنظمة التعليمية"),
+        // reverse contiguous strong-RTL Arabic runs back to logical reading order.
+        val isStrongRtl: (String) -> Boolean = { s ->
+            s.any { ch ->
+                val d = Character.getDirectionality(ch)
+                d == Character.DIRECTIONALITY_RIGHT_TO_LEFT ||
+                    d == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC
+            }
+        }
+        // Group each base token with its trailing combining marks so reversing an RTL
+        // run on an LTR-dominant line never puts harakat BEFORE their base letter.
+        val result = StringBuilder(rawTokens.size)
+        var idx = 0
+        while (idx < rawTokens.size) {
+            if (isStrongRtl(rawTokens[idx].first)) {
+                val runStart = idx
+                var runEnd = idx
+                var j = idx + 1
+                while (j < rawTokens.size) {
+                    val tok = rawTokens[j].first
+                    if (isStrongRtl(tok) || isCombiningMark(tok)) {
+                        runEnd = j
+                        j++
+                    } else if (tok == " " && j + 1 < rawTokens.size && isStrongRtl(rawTokens[j + 1].first)) {
+                        j++
+                    } else {
+                        break
+                    }
+                }
+                val clusters = mutableListOf<String>()
+                var p = runStart
+                while (p <= runEnd) {
+                    val cb = StringBuilder(rawTokens[p].first)
+                    p++
+                    while (p <= runEnd && isCombiningMark(rawTokens[p].first)) {
+                        cb.append(rawTokens[p].first)
+                        p++
+                    }
+                    clusters.add(cb.toString())
+                }
+                for (k in clusters.lastIndex downTo 0) {
+                    result.append(clusters[k])
+                }
+                idx = runEnd + 1
+            } else {
+                result.append(rawTokens[idx].first)
+                idx++
+            }
+        }
+        result.toString()
     } else {
         // On RTL lines, reverse contiguous strong-LTR runs (allowing internal spaces/punctuation between LTR words)
         val result = StringBuilder(rawTokens.size)
